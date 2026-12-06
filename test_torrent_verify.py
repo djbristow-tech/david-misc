@@ -356,6 +356,50 @@ class TimingSummaryTests(unittest.TestCase):
             self.assertNotIn("took ", yaml_out.getvalue())   # YAML stays diffable
 
 
+class SizeOnNameLineTests(unittest.TestCase):
+    def _run(self, d, *flags):
+        out = io.StringIO()
+        h = hashlib.sha256(b"x" * 2048).hexdigest()
+        with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")), \
+                mock.patch("sys.argv", ["torrent_verify.py", "--torrent-dir", d, *flags]), \
+                contextlib.redirect_stdout(out):
+            tv.main()
+        return out.getvalue()
+
+    def _setup(self, d):
+        write_torrent(Path(d) / "a.torrent", "a.iso", length=2048)
+        (Path(d) / "a.iso").write_bytes(b"x" * 2048)
+        write_torrent(Path(d) / "b.torrent", "b.iso", length=4096)
+        (Path(d) / "b.iso").write_bytes(b"y" * 10)     # still downloading: no size shown
+
+    def test_size_follows_name_and_not_detail(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._setup(d)
+            text = self._run(d, "--no-color")
+            lines = text.splitlines()
+            name_line = next(ln for ln in lines
+                             if ln.rstrip().endswith("a.iso  " + tv.tpa.human_size(2048)))
+            detail = lines[lines.index(name_line) + 1]
+            self.assertEqual(detail.strip(), "sha256 matches official (src)")
+            pending = next(ln for ln in lines if "b.iso" in ln)
+            self.assertFalse(pending.rstrip().endswith("B"))   # no size on an incomplete image
+
+    def test_size_is_bright_white_with_color(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._setup(d)
+            st = tv._styles(True)
+            self.assertEqual(st["bright"], "\033[97m")
+            self.assertEqual(tv._styles(False)["bright"], "")
+
+    def test_yaml_carries_exact_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._setup(d)
+            text = self._run(d, "--yaml")
+            self.assertIn("    size_bytes: 2048", text)
+            self.assertEqual(text.count("size_bytes"), 1)    # not for the incomplete one
+        self.assertNotIn("size_bytes", tv.emit_yaml([("x.iso", "SKIP", "d")], 1, {"SKIP": 1}))
+
+
 class ChecksumPrefetcherTests(unittest.TestCase):
     def test_results_errors_and_unknown_names(self):
         def resolve(name):
@@ -885,7 +929,8 @@ class VerifyTorrentTests(unittest.TestCase):
                 rows = tv.verify_torrent(t)
             self.assertEqual([r[1] for r in rows], ["OK"])
 
-    def test_ok_detail_includes_size(self):
+    def test_ok_detail_has_source_but_not_size(self):
+        # The size moved to the image-name line (bright white) on 2026-12-06.
         with tempfile.TemporaryDirectory() as d:
             content = b"genuine iso bytes" * 100
             name = "nixos-graphical-26.05.889.b51242d7d436-x86_64-linux.iso"
@@ -893,7 +938,7 @@ class VerifyTorrentTests(unittest.TestCase):
             h = hashlib.sha256(content).hexdigest()
             with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")):
                 rows = tv.verify_torrent(t)
-            self.assertIn(tv.tpa.human_size(len(content)), rows[0][2])
+            self.assertEqual(rows[0][2], "sha256 matches official (src)")
 
     def test_weak_hash_ok_is_flagged(self):
         # An MD5 match is still OK, but the detail must flag it as weak.

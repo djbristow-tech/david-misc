@@ -1126,7 +1126,7 @@ def verify_torrent(torrent_path: str, hasher=_default_hasher, data: bytes | None
             # MD5/SHA1 still confirm the published file (no practical 2nd-preimage),
             # but say so plainly — an OK on a weak hash must not read like SHA256.
             note = "  [weak hash: detects corruption, not tampering]" if algo in WEAK_ALGOS else ""
-            rows.append((img_name, "OK", f"{algo} matches official ({source}, {tpa.human_size(length)}){note}"))
+            rows.append((img_name, "OK", f"{algo} matches official ({source}){note}"))
         else:
             rows.append((img_name, "MISMATCH", f"{algo} {actual} != official {expected}"))
 
@@ -1156,7 +1156,8 @@ def _yaml_quote(s: str) -> str:
 
 def emit_yaml(rows, torrents: int, counts: dict) -> str:
     """Render results as a YAML document: a summary mapping + a `results` block
-    sequence (every row, including SKIP — machine output should be complete)."""
+    sequence (every row, including SKIP — machine output should be complete).
+    A row may carry a 4th item, the image's size in bytes, emitted as size_bytes."""
     out = [f"torrents: {torrents}", f"images: {sum(counts.values())}", "summary:"]
     for s in ("OK", "MISMATCH", "UNSAFE", "PENDING", "NOSRC", "SKIP"):
         out.append(f"  {s.lower()}: {counts.get(s, 0)}")
@@ -1164,16 +1165,18 @@ def emit_yaml(rows, torrents: int, counts: dict) -> str:
         out.append("results: []")
         return "\n".join(out)
     out.append("results:")
-    for name, status, detail in rows:
+    for name, status, detail, *rest in rows:
         out.append(f"  - name: {_yaml_quote(name)}")
         out.append(f"    status: {status}")
         out.append(f"    detail: {_yaml_quote(detail)}")
+        if rest and rest[0] is not None:
+            out.append(f"    size_bytes: {int(rest[0])}")
     return "\n".join(out)
 
 
 def _styles(use_color: bool) -> dict:
     raw = {"ok": "\033[32m", "bad": "\033[31m", "warn": "\033[33m",
-           "dim": "\033[2m", "bold": "\033[1m", "reset": "\033[0m"}
+           "dim": "\033[2m", "bold": "\033[1m", "bright": "\033[97m", "reset": "\033[0m"}
     return raw if use_color else dict.fromkeys(raw, "")
 
 
@@ -1532,10 +1535,12 @@ def _main() -> int:
     all_rows = []
     for i, t in enumerate(selected, 1):
         progress["i"] = i
+        sizes = dict(ready[t])  # complete images of this torrent -> bytes
         for name, status, detail in verify_torrent(t, hasher=hasher, data=cache.get(t),
                                                    checksum=prefetch.get):
             counts[status] = counts.get(status, 0) + 1
-            all_rows.append((name, status, detail))
+            size = sizes.get(name)
+            all_rows.append((name, status, detail, size))
             if yaml_mode or (status == "SKIP" and not args.show_skips):
                 continue  # YAML collects everything; human report hides benign SKIPs
             key, glyph = _STATUS_STYLE[status]
@@ -1546,7 +1551,9 @@ def _main() -> int:
             counter = f"{st['dim']}[{i:>{width}}/{total}]{st['reset']}"
             note = ubuntu_base_note(name)
             suffix = f"  {st['dim']}({note}){st['reset']}" if note else ""
-            print(f"  {counter} {st[key]}{emphasis}{glyph}{st['reset']} {name}{suffix}")
+            # The image's size sits next to its name in bright white (complete images only).
+            size_part = f"  {st['bright']}{tpa.human_size(size)}{st['reset']}" if size is not None else ""
+            print(f"  {counter} {st[key]}{emphasis}{glyph}{st['reset']} {name}{size_part}{suffix}")
             print(f"      {' ' * (width * 2 + 4)}{st['dim']}{detail}{st['reset']}")
 
     if yaml_mode:
