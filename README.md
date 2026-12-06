@@ -827,6 +827,23 @@ Notes:
 - Added pure simulation mode in both Python and Rust with `--no-render`.
 - In Python `--numba` mode, color packing is done in Numba and blit updates are vectorized.
 
+## System update script
+
+`update.sh` updates everything installed on the machine in one pass, running only the steps whose tool is present:
+
+- **Package managers:** Homebrew (update, upgrade, cleanup), APT (update, full-upgrade, autoremove, clean), DNF, pacman
+- **Global npm packages:** shows `npm outdated -g`, runs `npm update -g`, then lists exactly which top-level packages were added or changed (npm's own "changed N packages" counts dependencies too). `npm outdated` exits 1 whenever anything is outdated, so that exit code is ignored, but its stderr is left visible so registry or network errors still show.
+- **Toolchains:** `rustup update`; Go in `~/.local/go`, upgraded to the latest release from go.dev with its SHA-256 checked before the old install is replaced; TeX Live (`tlmgr update --self --all`)
+- **Apps:** `claude update`, Flatpak, Snap
+
+Each step that fails is reported and the rest still run; the summary lists the failed steps and the script exits 1 if there were any.
+
+```bash
+./update.sh
+```
+
+The working copy lives in `~/bin/update.sh`; this repo keeps a copy of it.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
