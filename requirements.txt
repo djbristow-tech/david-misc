@@ -1,0 +1,23 @@
+# Python packages the scripts in this repo import directly. Their own
+# dependencies are left to pip. Tested with Python 3.12 (the .python-version pin).
+#
+#   pip install -r requirements.txt
+
+# Torrent tools: torrent_freshness.py, torrent_official_probe.py, and
+# torrent_seed_audit.py for its Web API source
+requests
+
+# Graphics: pipes, DLA, center attractor/walker, pixel erase
+pygame
+numpy
+PyOpenGL  # pipes.py and pipes-1.py (3D)
+
+# Optional speedup: dla_circle.py --numba and center_attractor.py
+numba
+
+# Curses maze on Windows only (Linux and macOS have curses built in)
+windows-curses; sys_platform == "win32"
+
+# Optional, tests only: lets test_torrent_verify.py also check that the
+# --yaml output parses as real YAML
+# PyYAML

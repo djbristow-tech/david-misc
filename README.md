@@ -13,6 +13,8 @@ Personal scripts on the WSL desktop: torrent-tracking tools, graphics toys, and 
 
 Currently pinned to **3.12.16** via `.python-version` → pyenv-virtualenv `xxx-py31216-pgo`, a PGO+LTO build (`--enable-optimizations --with-lto`, system gcc 15, full RELRO). On Ubuntu 26.04 (2026-12-04) 3.12 PGO+LTO beat every 3.14/3.15 build on an offline replay of the torrent freshness checker: ~5–9% ahead of 3.15.2 PGO+LTO built with gcc 16.2, clang 21 or clang 22 (tail-call interpreter) and of Ubuntu's own 3.14.4; PGO+LTO itself is worth ~12–15% over a plain build.
 
+Install the third-party packages with `pip install -r requirements.txt`. It lists only the packages the scripts import directly (requests, pygame, numpy, PyOpenGL, numba, windows-curses on Windows) and leaves their own dependencies to pip. The torrent tools need only `requests`; the rest is for the graphics scripts.
+
 Run test modules by name, e.g. `python -m unittest test_torrent_freshness test_torrent_verify test_pipes`. A bare `python -m unittest` would also pick up `test_pygame.py`, a pygame window test that opens a window and waits for you to close it.
 
 ## Torrent tools
