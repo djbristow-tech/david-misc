@@ -29,6 +29,7 @@ _REAL_POWERSHELL = tv.POWERSHELL
 def setUpModule() -> None:
     tv.HASH_BACKEND = "linux"
     tv.POWERSHELL = "/nonexistent/torrent-verify-test/powershell.exe"
+    tv._fetch_cache = None   # canned http_get responses must never be shared across tests
 
 
 def tearDownModule() -> None:
@@ -277,6 +278,129 @@ class ReadOnceTests(unittest.TestCase):
         rows = tv.verify_torrent(missing, data=tv.read_torrents([missing]).get(missing))
         self.assertEqual(rows[0][1], "UNSAFE")
         self.assertIn("unparseable torrent", rows[0][2])
+
+
+class FetchCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(setattr, tv, "_fetch_cache", None)
+
+    def test_off_by_default_refetches(self):
+        self.assertIsNone(tv._fetch_cache)
+        with mock.patch.object(tv, "http_get", return_value="body") as get:
+            tv._fetch("https://x/SUMS")
+            tv._fetch("https://x/SUMS")
+        self.assertEqual(get.call_count, 2)
+
+    def test_concurrent_requests_for_one_url_download_once(self):
+        import threading
+        tv._fetch_cache = {}
+        gate = threading.Event()
+
+        def slow_get(url, ua=False):
+            gate.wait(2)
+            return "body of " + url
+        results = []
+        with mock.patch.object(tv, "http_get", side_effect=slow_get) as get:
+            threads = [threading.Thread(target=lambda: results.append(tv._fetch("https://x/SUMS")))
+                       for _ in range(5)]
+            for th in threads:
+                th.start()
+            gate.set()
+            for th in threads:
+                th.join(5)
+            tv._fetch("https://x/OTHER")
+        self.assertEqual(results, ["body of https://x/SUMS"] * 5)
+        self.assertEqual(get.call_count, 2)   # SUMS once, OTHER once
+
+    def test_failure_is_shared_not_retried_per_image(self):
+        tv._fetch_cache = {}
+        with mock.patch.object(tv, "http_get", side_effect=OSError("down")) as get:
+            for _ in range(3):
+                with self.assertRaises(tv.NoChecksumSource):
+                    tv._fetch("https://x/SUMS", retries=2)
+        self.assertEqual(get.call_count, 2)   # one fetch's two retries, then cached
+
+    def test_main_turns_cache_off_afterwards(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("sys.argv", ["torrent_verify.py", "--torrent-dir", d, "--yaml"]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            tv.main()
+        self.assertIsNone(tv._fetch_cache)
+
+
+class TimingSummaryTests(unittest.TestCase):
+    def test_formats(self):
+        self.assertEqual(tv.timing_summary(252, 371 * 2**30, 230),
+                         "took 4m 12s; hashed 371.00 GiB in 3m 50s (1.61 GiB/s)")
+        self.assertEqual(tv.timing_summary(3.4, 0, 0), "took 3s; nothing hashed")
+        self.assertEqual(tv.timing_summary(5, 100, 0), "took 5s; hashed 100 B in 0s")
+
+    def test_report_ends_with_timing_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "x.torrent"
+            write_torrent(t, "x.iso", length=3)
+            (Path(d) / "x.iso").write_bytes(b"abc")
+            h = hashlib.sha256(b"abc").hexdigest()
+            out = io.StringIO()
+            with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")), \
+                    mock.patch("sys.argv", ["torrent_verify.py", "--torrent-dir", d, "--no-color"]), \
+                    contextlib.redirect_stdout(out):
+                tv.main()
+            text = out.getvalue()
+            self.assertRegex(text, r"took \d+s; hashed .+ in \d+s")
+            yaml_out = io.StringIO()
+            with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")), \
+                    mock.patch("sys.argv", ["torrent_verify.py", "--torrent-dir", d, "--yaml"]), \
+                    contextlib.redirect_stdout(yaml_out):
+                tv.main()
+            self.assertNotIn("took ", yaml_out.getvalue())   # YAML stays diffable
+
+
+class ChecksumPrefetcherTests(unittest.TestCase):
+    def test_results_errors_and_unknown_names(self):
+        def resolve(name):
+            if name == "bad.iso":
+                raise tv.NoChecksumSource("mirror down")
+            return ("h-" + name, "sha256", "src")
+        pf = tv.ChecksumPrefetcher(["a.iso", "bad.iso", "a.iso", "b.iso"], resolve, workers=3)
+        self.assertEqual(pf.get("a.iso"), ("h-a.iso", "sha256", "src"))
+        self.assertEqual(pf.get("b.iso"), ("h-b.iso", "sha256", "src"))
+        with self.assertRaisesRegex(tv.NoChecksumSource, "mirror down"):
+            pf.get("bad.iso")
+        self.assertEqual(pf.get("late.iso"), ("h-late.iso", "sha256", "src"))  # not prefetched
+
+    def test_each_name_resolved_once_in_order(self):
+        seen = []
+        pf = tv.ChecksumPrefetcher(["c", "a", "c", "b"], lambda n: seen.append(n) or n, workers=1)
+        for n in ("c", "a", "b"):
+            pf.get(n)
+        self.assertEqual(seen, ["c", "a", "b"])
+
+    def test_default_resolver_is_looked_up_at_call_time(self):
+        with mock.patch.object(tv, "official_checksum", return_value=("h", "sha256", "s")):
+            pf = tv.ChecksumPrefetcher(["x.iso"])
+            self.assertEqual(pf.get("x.iso"), ("h", "sha256", "s"))
+
+    def test_verify_torrent_uses_injected_checksum(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "x.torrent"
+            write_torrent(t, "x.iso", length=3)
+            (Path(d) / "x.iso").write_bytes(b"abc")
+            h = hashlib.sha256(b"abc").hexdigest()
+            with mock.patch.object(tv, "official_checksum", side_effect=AssertionError("not used")):
+                rows = tv.verify_torrent(str(t), checksum=lambda n: (h, "sha256", "src"))
+            self.assertEqual(rows[0][1], "OK")
+
+    def test_ready_images_lists_only_complete_payloads(self):
+        with tempfile.TemporaryDirectory() as d:
+            done, partial, absent = (Path(d) / f"{n}.torrent" for n in ("done", "part", "gone"))
+            write_torrent(done, "done.iso", length=3)
+            write_torrent(partial, "part.iso", length=10)
+            write_torrent(absent, "gone.iso", length=3)
+            (Path(d) / "done.iso").write_bytes(b"abc")
+            (Path(d) / "part.iso").write_bytes(b"ab")
+            ready = tv.ready_images([str(done), str(partial), str(absent)])
+            self.assertEqual(ready, {str(done): [("done.iso", 3)], str(partial): [], str(absent): []})
 
 
 class ResolverDispatchTests(unittest.TestCase):

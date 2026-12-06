@@ -296,7 +296,41 @@ def resolve_clonezilla(name: str):
     raise NoChecksumSource("md5 not found in SF RSS feed")
 
 
+# Per-run cache of checksum-file downloads, keyed by (url, ua). None = off (the
+# default, so tests with canned http_get responses never share results); main()
+# turns it on. Single-flight: when prefetch threads ask for the same file at once
+# (e.g. three Mint ISOs share one sha256sum.txt), only one downloads it and the
+# others wait for that result, success or NoChecksumSource alike.
+_fetch_cache: dict | None = None
+_fetch_cache_lock = threading.Lock()
+
+
 def _fetch(url: str, *, ua: bool = False, retries: int = 3) -> str:
+    cache = _fetch_cache
+    if cache is None:
+        return _fetch_uncached(url, ua=ua, retries=retries)
+    with _fetch_cache_lock:
+        entry = cache.get((url, ua))
+        owner = entry is None
+        if owner:
+            entry = cache[(url, ua)] = {"done": threading.Event()}
+    if owner:
+        try:
+            entry["text"] = _fetch_uncached(url, ua=ua, retries=retries)
+        except NoChecksumSource as e:
+            entry["error"] = e
+        finally:
+            entry["done"].set()
+    else:
+        entry["done"].wait()
+    if "error" in entry:
+        raise entry["error"]
+    if "text" not in entry:   # the owner died on something unexpected
+        raise NoChecksumSource("fetch failed")
+    return entry["text"]
+
+
+def _fetch_uncached(url: str, *, ua: bool = False, retries: int = 3) -> str:
     """http_get wrapper that converts network errors into NoChecksumSource (so a
     resolver that recognized its distro but couldn't reach the source is reported
     NOSRC, not silently 'not my distro'). Retries transient failures and treats an
@@ -997,12 +1031,14 @@ def _resolves_outside(path: Path, root: Path) -> str | None:
     return None
 
 
-def verify_torrent(torrent_path: str, hasher=_default_hasher, data: bytes | None = None):
+def verify_torrent(torrent_path: str, hasher=_default_hasher, data: bytes | None = None,
+                   checksum=None):
     """Return a list of (name, status, detail) rows for a torrent — usually one, but
     a multi-file torrent can bundle several images, so each present-on-disk image is
     verified. Hashes a file only on the OK/MISMATCH path. `hasher(path, algo, name)`
     is injectable so the CLI can show a spinner while it runs. `data`: the .torrent's
-    bytes if already read (read_torrents)."""
+    bytes if already read (read_torrents). `checksum(img_name)`: how to look up the
+    official checksum (default official_checksum; the CLI passes its prefetcher)."""
     try:
         meta, _ = _decode_torrent(torrent_path, data)
     except (ValueError, OSError, IndexError, KeyError, TypeError) as e:
@@ -1075,7 +1111,7 @@ def verify_torrent(torrent_path: str, hasher=_default_hasher, data: bytes | None
             rows.append((img_name, "PENDING", f"incomplete ({have / length * 100:.0f}% of {length:,} B)"))
             continue
         try:
-            src = official_checksum(img_name)
+            src = (checksum or official_checksum)(img_name)
         except NoChecksumSource as e:
             rows.append((img_name, "NOSRC", f"checksum source unavailable: {e}"))
             continue
@@ -1139,33 +1175,43 @@ def _styles(use_color: bool) -> dict:
     return raw if use_color else dict.fromkeys(raw, "")
 
 
-def _planned_bytes_one(t: str, data: bytes | None) -> int:
-    """planned_hash_bytes for a single torrent."""
+def _ready_images(t: str, data: bytes | None) -> list[tuple[str, int]]:
+    """(image name, length) for each image of torrent `t` that verify_torrent will
+    look up and hash: present, complete, and not refused as unsafe."""
     try:
         meta, _ = _decode_torrent(t, data)
     except (ValueError, OSError, IndexError, KeyError, TypeError):
-        return 0
+        return []
     info = meta.get(b"info") if isinstance(meta, dict) else None
     if not isinstance(info, dict) or not isinstance(info.get(b"name"), bytes):
-        return 0
+        return []
     name = info[b"name"].decode("utf-8", "replace")
     # Mirror verify_torrent's refusals exactly so the denominator counts only what
     # will actually be hashed: unsafe name, unsafe file path (`is not None` — an
     # empty "" segment is falsy but still unsafe), and symlink/realpath escape.
     if tpa.is_unsafe_name(name) or (b"files" in info and tpa.unsafe_files_path(info.get(b"files")) is not None):
-        return 0
+        return []
     base = Path(t).parent
-    total = 0
-    for _img, path, length in _image_targets(info, name, base):
+    ready = []
+    for img, path, length in _image_targets(info, name, base):
         try:
             if (path.is_symlink() or not path.exists() or not path.is_file()
                     or _resolves_outside(path, base) is not None):
                 continue
             if path.stat().st_size == length:
-                total += length
+                ready.append((img, length))
         except OSError:
             pass
-    return total
+    return ready
+
+
+def ready_images(selected: list[str], cache: dict[str, bytes] | None = None) -> dict[str, list[tuple[str, int]]]:
+    """_ready_images for every selected torrent, READ_WORKERS at a time (the stats
+    go through WSL's file share). Feeds both the % denominator and the checksum
+    prefetch."""
+    cache = cache or {}
+    with ThreadPoolExecutor(max_workers=tpa.READ_WORKERS) as pool:
+        return dict(zip(selected, pool.map(lambda t: _ready_images(t, cache.get(t)), selected)))
 
 
 def planned_hash_bytes(selected: list[str], cache: dict[str, bytes] | None = None) -> int:
@@ -1175,9 +1221,52 @@ def planned_hash_bytes(selected: list[str], cache: dict[str, bytes] | None = Non
     skips unsafe/unparseable torrents the same way verify_torrent will. The stats go
     through WSL's file share too, so torrents are checked READ_WORKERS at a time.
     `cache`: .torrent bytes already read (read_torrents)."""
-    cache = cache or {}
-    with ThreadPoolExecutor(max_workers=tpa.READ_WORKERS) as pool:
-        return sum(pool.map(lambda t: _planned_bytes_one(t, cache.get(t)), selected))
+    return sum(length for imgs in ready_images(selected, cache).values() for _img, length in imgs)
+
+
+CHECKSUM_WORKERS = 8
+
+
+class ChecksumPrefetcher:
+    """Looks up official checksums in the background, CHECKSUM_WORKERS at a time, in
+    the order given, so each one is usually ready by the time its image has been
+    reached. get() waits for a prefetched name (re-raising its NoChecksumSource) and
+    looks up anything else directly. Daemon threads: Ctrl-C never waits on a
+    network request in progress."""
+
+    def __init__(self, names: list[str], resolve=None, workers: int = CHECKSUM_WORKERS):
+        self._resolve = resolve or (lambda name: official_checksum(name))
+        self._results: dict[str, dict] = {}
+        order = list(dict.fromkeys(names))  # unique, first-seen order
+        for name in order:
+            self._results[name] = {"done": threading.Event()}
+        self._queue = list(reversed(order))
+        self._lock = threading.Lock()
+        for _ in range(min(workers, len(order))):
+            threading.Thread(target=self._work, daemon=True).start()
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                if not self._queue:
+                    return
+                name = self._queue.pop()
+            entry = self._results[name]
+            try:
+                entry["value"] = self._resolve(name)
+            except BaseException as e:  # handed to get(), which re-raises it
+                entry["error"] = e
+            finally:
+                entry["done"].set()
+
+    def get(self, name: str):
+        entry = self._results.get(name)
+        if entry is None:
+            return self._resolve(name)
+        entry["done"].wait()
+        if "error" in entry:
+            raise entry["error"]
+        return entry["value"]
 
 
 def _format_eta(seconds: float) -> str:
@@ -1193,6 +1282,20 @@ def _format_eta(seconds: float) -> str:
         return f"{hours}h {mins}m"
     days, hours = divmod(hours, 24)
     return f"{days}d {hours}h"
+
+
+def timing_summary(elapsed: float, hashed_bytes: int, hash_seconds: float) -> str:
+    """Closing line of the human report: 'took 4m 12s; hashed 371.0 GiB in 3m 50s
+    (1.6 GiB/s)'. Hashing time is the hasher's own; the rest of `elapsed` is reading
+    torrents, waiting on checksum downloads and printing."""
+    line = f"took {_format_eta(elapsed)}"
+    if hashed_bytes:
+        line += f"; hashed {tpa.human_size(hashed_bytes)} in {_format_eta(hash_seconds)}"
+        if hash_seconds > 0:
+            line += f" ({tpa.human_size(int(hashed_bytes / hash_seconds))}/s)"
+    else:
+        line += "; nothing hashed"
+    return line
 
 
 def make_spinner_hasher(st: dict, progress: dict):
@@ -1297,6 +1400,14 @@ def make_spinner_hasher(st: dict, progress: dict):
 
 
 def main() -> int:
+    global _fetch_cache
+    try:
+        return _main()
+    finally:
+        _fetch_cache = None   # the download cache lives for one run only
+
+
+def _main() -> int:
     parser = argparse.ArgumentParser(
         description="Verify downloaded torrent payload images/installers against their project's official checksum."
     )
@@ -1345,6 +1456,7 @@ def main() -> int:
 
     global HASH_BACKEND
     HASH_BACKEND = args.hasher
+    run_start = time.monotonic()
 
     if not os.path.isdir(args.torrent_dir):
         print(f"ERROR: torrent dir not found: {args.torrent_dir}", file=sys.stderr)
@@ -1365,11 +1477,28 @@ def main() -> int:
     total = len(selected)
     yaml_mode = args.yaml
     # The spinner/% only make sense in the interactive human report; --yaml and piped
-    # output skip them (and the % pre-pass stat scan).
+    # output skip them.
     show_spinner = sys.stdout.isatty() and not yaml_mode
-    total_bytes = planned_hash_bytes(selected, cache) if show_spinner else 0
+    # Which images will be looked up and hashed: feeds the % denominator and starts
+    # the checksum downloads in the background while the first images hash.
+    ready = ready_images(selected, cache)
+    total_bytes = sum(n for imgs in ready.values() for _img, n in imgs) if show_spinner else 0
+    global _fetch_cache
+    _fetch_cache = {}  # main() turns it off again when the run ends
+    prefetch = ChecksumPrefetcher([img for t in selected for img, _n in ready[t]])
     progress = {"i": 0, "n": total, "done": 0, "cur": 0, "bytes": total_bytes}
-    hasher = make_spinner_hasher(st, progress) if not yaml_mode else _default_hasher
+    base_hasher = make_spinner_hasher(st, progress) if not yaml_mode else _default_hasher
+    hashed = {"bytes": 0, "seconds": 0.0}   # for the closing timing line
+
+    def hasher(path: Path, algo: str, name: str) -> str:
+        t0 = time.monotonic()
+        digest = base_hasher(path, algo, name)
+        hashed["seconds"] += time.monotonic() - t0
+        try:
+            hashed["bytes"] += path.stat().st_size
+        except OSError:
+            pass
+        return digest
     width = len(str(total))  # zero-pad x so the counter column stays aligned
 
     if not yaml_mode:
@@ -1379,7 +1508,8 @@ def main() -> int:
     all_rows = []
     for i, t in enumerate(selected, 1):
         progress["i"] = i
-        for name, status, detail in verify_torrent(t, hasher=hasher, data=cache.get(t)):
+        for name, status, detail in verify_torrent(t, hasher=hasher, data=cache.get(t),
+                                                   checksum=prefetch.get):
             counts[status] = counts.get(status, 0) + 1
             all_rows.append((name, status, detail))
             if yaml_mode or (status == "SKIP" and not args.show_skips):
@@ -1405,6 +1535,8 @@ def main() -> int:
                  for s in order if s in counts]
         print(f"{st['bold']}─── {sum(counts.values())} image(s) across {len(selected)} torrent(s):"
               f"{st['reset']} " + "  ".join(parts))
+        print(f"{st['dim']}    {timing_summary(time.monotonic() - run_start, hashed['bytes'], hashed['seconds'])}"
+              f"{st['reset']}")
         hidden = counts.get("SKIP", 0)
         if hidden and not args.show_skips:
             plural = "s" if hidden != 1 else ""
