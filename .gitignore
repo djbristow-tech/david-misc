@@ -1,0 +1,20 @@
+# --- Never publish ---
+# Local tool settings
+.claude/
+.agents/
+.codex
+
+# --- Generated / local state ---
+__pycache__/
+.ruff_cache/
+.torrent_freshness_cache.json
+.torrent_freshness_runs.jsonl
+dla_circle_rust/target/
+
+# Backups
+*.bak
+*.bak[0-9]
+*.bak-*
+
+# Third-party installer (fetch fresh from rustup.rs)
+rustup-init.sh

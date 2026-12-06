@@ -1,0 +1,951 @@
+#!/usr/bin/env python3
+"""Tests for torrent_verify.py.
+
+Network resolvers are exercised with http_get monkeypatched to canned responses,
+so nothing here touches the network. verify_torrent's status logic is exercised
+with real temp .torrent + payload files and official_checksum stubbed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import torrent_verify as tv
+
+
+def bencode(obj) -> bytes:
+    if isinstance(obj, bool):
+        raise TypeError("bool not bencodable")
+    if isinstance(obj, int):
+        return b"i" + str(obj).encode() + b"e"
+    if isinstance(obj, bytes):
+        return str(len(obj)).encode() + b":" + obj
+    if isinstance(obj, str):
+        return bencode(obj.encode())
+    if isinstance(obj, list):
+        return b"l" + b"".join(bencode(x) for x in obj) + b"e"
+    if isinstance(obj, dict):
+        out = b"d"
+        for k in sorted(obj):
+            kk = k if isinstance(k, bytes) else k.encode()
+            out += bencode(kk) + bencode(obj[k])
+        return out + b"e"
+    raise TypeError(f"cannot bencode {type(obj)}")
+
+
+def write_torrent(path: Path, name: str, *, length: int | None = None, files=None) -> None:
+    info = {b"name": name.encode(), b"piece length": 262144, b"pieces": b"\x00" * 20}
+    if files is not None:
+        info[b"files"] = files
+    elif length is not None:
+        info[b"length"] = length
+    path.write_bytes(bencode({b"info": info, b"announce": b"http://tracker"}))
+
+
+class FileHashTests(unittest.TestCase):
+    def test_sha256_and_sha1(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "f.bin"
+            content = b"the quick brown fox" * 1000
+            p.write_bytes(content)
+            self.assertEqual(tv.file_hash(p, "sha256"), hashlib.sha256(content).hexdigest())
+            self.assertEqual(tv.file_hash(p, "sha1"), hashlib.sha1(content).hexdigest())
+
+
+class ResolverDispatchTests(unittest.TestCase):
+    def test_unknown_filename_returns_none(self):
+        self.assertIsNone(tv.official_checksum("totally-unknown-distro-1.0-amd64.iso"))
+
+    def test_each_resolver_ignores_other_distros(self):
+        # An Arch filename must not be claimed by the nixos/popos/etc. resolvers.
+        for resolver in (tv.resolve_nixos, tv.resolve_popos, tv.resolve_clonezilla):
+            self.assertIsNone(resolver("archlinux-2026.06.01-x86_64.iso"))
+
+
+class ResolverParseTests(unittest.TestCase):
+    def test_nixos(self):
+        h = "a" * 64
+        name = "nixos-graphical-26.05.889.b51242d7d436-x86_64-linux.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h}  {name}\n") as g:
+            got = tv.resolve_nixos(name)
+        self.assertEqual(got[:2], (h, "sha256"))
+        # channel 26.05, full release dir in the URL
+        self.assertIn("/nixos/26.05/nixos-26.05.889.b51242d7d436/", g.call_args[0][0])
+
+    def test_nixos_minimal_edition_also_matches(self):
+        h = "b" * 64
+        name = "nixos-minimal-26.05.889.b51242d7d436-x86_64-linux.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h}  {name}"):
+            self.assertEqual(tv.resolve_nixos(name)[0], h)
+
+    def test_arch_matches_version(self):
+        h = "d" * 64
+        payload = {"releases": [
+            {"version": "2026.05.01", "sha256_sum": "0" * 64},
+            {"version": "2026.06.01", "sha256_sum": h},
+        ]}
+        import json
+        with mock.patch.object(tv, "http_get", return_value=json.dumps(payload)):
+            got = tv.resolve_arch("archlinux-2026.06.01-x86_64.iso")
+        self.assertEqual(got[:2], (h, "sha256"))
+
+    def test_popos_finds_matching_line(self):
+        h = "e" * 64
+        name = "pop-os_24.04_amd64_nvidia_25.iso"
+        body = f"{'1' * 64} *some-other.iso\n{h} *{name}\n"
+        with mock.patch.object(tv, "http_get", return_value=body) as g:
+            got = tv.resolve_popos(name)
+        self.assertEqual(got[:2], (h, "sha256"))
+        self.assertIn("/24.04/amd64/nvidia/25/SHA256SUMS", g.call_args[0][0])
+
+    def test_clonezilla_md5_from_rss(self):
+        h = "f" * 32
+        name = "clonezilla-live-3.3.2-31-amd64.iso"
+        rss = (
+            "<item>"
+            f"<link>https://sourceforge.net/.../{name}/download</link>"
+            f'<media:content url="x"><media:hash algo="md5">{h}</media:hash></media:content>'
+            "</item>"
+        )
+        with mock.patch.object(tv, "http_get", return_value=rss):
+            got = tv.resolve_clonezilla(name)
+        self.assertEqual(got[:2], (h, "md5"))
+
+    def test_9front_routes_through_fetch_and_skips_failed_page(self):
+        # Patching _fetch proves resolve_9front routes through it (not http_get); the
+        # middle entry (a NoChecksumSource) proves a failed page is skipped, not fatal.
+        name = "9front-11554.amd64.iso.gz"
+        rss = ("<link>http://9front.org:80/releases/2026/02/01/0/</link>"
+               "<link>http://9front.org:80/releases/2026/01/24/0/</link>")
+        h = "b" * 64
+        with mock.patch.object(tv, "_fetch",
+                               side_effect=[rss, tv.NoChecksumSource("503"), f"{h}  {name}"]):
+            got = tv.resolve_9front(name)
+        self.assertEqual(got[:2], (h, "sha256"))
+
+    def test_9front_detail_distinguishes_absent_vs_unreachable(self):
+        name = "9front-11554.amd64.iso.gz"
+        rss = "<link>http://9front.org:80/releases/2026/01/24/0/</link>"
+        # absent: the page fetched fine, hash just isn't there
+        with mock.patch.object(tv, "_fetch", side_effect=[rss, "no hash on this page"]):
+            with self.assertRaises(tv.NoChecksumSource) as cm:
+                tv.resolve_9front(name)
+        self.assertIn("not in fetched", str(cm.exception))
+        # unreachable: every page fetch failed transiently
+        with mock.patch.object(tv, "_fetch", side_effect=[rss, tv.NoChecksumSource("503")]):
+            with self.assertRaises(tv.NoChecksumSource) as cm:
+                tv.resolve_9front(name)
+        self.assertIn("unreachable", str(cm.exception))
+
+    def test_endeavouros_prefers_sha512sum(self):
+        h = "a" * 128
+        name = "EndeavourOS_Titan-Nova-2026.08.15.iso"
+        with mock.patch.object(tv, "_fetch", return_value=f"{h}  {name}") as f:
+            got = tv.resolve_endeavouros(name)
+        self.assertEqual(got[:2], (h, "sha512"))
+        f.assert_called_once()
+        self.assertTrue(f.call_args[0][0].endswith(".sha512sum"))
+
+    def test_endeavouros_falls_back_to_bare_sha512(self):
+        # Titan/Titan-Neo (2026) published as .sha512, not .sha512sum — the
+        # resolver must fall back rather than give up after the first 404.
+        h = "b" * 128
+        name = "EndeavourOS_Titan-Neo-2026.04.27.iso"
+        with mock.patch.object(tv, "_fetch",
+                               side_effect=[tv.NoChecksumSource("404"), f"{h}  {name}"]) as f:
+            got = tv.resolve_endeavouros(name)
+        self.assertEqual(got[:2], (h, "sha512"))
+        self.assertEqual(f.call_count, 2)
+        self.assertTrue(f.call_args[0][0].endswith(".sha512"))
+
+    def test_endeavouros_raises_when_both_missing(self):
+        name = "EndeavourOS_Titan-Nova-2026.08.15.iso"
+        with mock.patch.object(tv, "_fetch",
+                               side_effect=[tv.NoChecksumSource("404"), tv.NoChecksumSource("404")]):
+            with self.assertRaises(tv.NoChecksumSource):
+                tv.resolve_endeavouros(name)
+
+    def test_endeavouros_ignores_other_distros(self):
+        self.assertIsNone(tv.resolve_endeavouros("archlinux-2026.06.01-x86_64.iso"))
+
+    def test_recognized_but_missing_raises(self):
+        # nixos filename but the .sha256 body has no hash -> NoChecksumSource (NOSRC),
+        # which is distinct from "not my distro" (None).
+        with mock.patch.object(tv, "http_get", return_value="not a hash"):
+            with self.assertRaises(tv.NoChecksumSource):
+                tv.resolve_nixos("nixos-graphical-26.05.889.b51242d7d436-x86_64-linux.iso")
+
+
+class ParserHelperTests(unittest.TestCase):
+    def test_matches_any_filter(self):
+        self.assertTrue(tv.matches_any_filter("TrueNAS-SCALE-25.10.4.iso", ["truenas"]))
+        self.assertTrue(tv.matches_any_filter("systemrescue-13.01-amd64.iso", ["truenas", "rescue"]))
+        self.assertFalse(tv.matches_any_filter("archlinux-2026.06.01-x86_64.iso", ["truenas", "rescue"]))
+        self.assertTrue(tv.matches_any_filter("archlinux-2026.06.01-x86_64.iso", []))
+
+    def test_hash_bsd(self):
+        txt = "SHA256 (other.iso) = " + "1" * 64 + "\nSHA256 (target.iso) = " + "a" * 64 + "\n"
+        self.assertEqual(tv._hash_bsd(txt, "target.iso"), "a" * 64)
+        self.assertIsNone(tv._hash_bsd(txt, "missing.iso"))
+
+    def test_hash_gnu_plain_and_binary(self):
+        self.assertEqual(tv._hash_gnu("b" * 64 + "  f.iso", "f.iso"), "b" * 64)
+        self.assertEqual(tv._hash_gnu("c" * 128 + " *f.iso", "f.iso"), "c" * 128)
+
+    def test_hash_gnu_length_filter_selects_algo(self):
+        # Qubes DIGESTS-style: several algos for one file, no labels — pick by length.
+        body = ("d" * 32 + " *f.iso\n" + "e" * 40 + " *f.iso\n"
+                + "1" * 64 + " *f.iso\n" + "2" * 128 + " *f.iso\n")
+        self.assertEqual(tv._hash_gnu(body, "f.iso", length=64), "1" * 64)
+        self.assertEqual(tv._hash_gnu(body, "f.iso", length=128), "2" * 128)
+
+
+class RpmFamilyResolverTests(unittest.TestCase):
+    def test_fedora_builds_checksum_url_and_dir(self):
+        h = "a" * 64
+        name = "Fedora-KDE-Desktop-Live-44-1.7.x86_64.iso"
+        body = f"SHA256 ({name}) = {h}\n"
+        with mock.patch.object(tv, "http_get", return_value=body) as g:
+            got = tv.resolve_fedora(name)
+        self.assertEqual(got[:2], (h, "sha256"))
+        url = g.call_args[0][0]
+        self.assertIn("/releases/44/KDE/x86_64/iso/Fedora-KDE-44-1.7-x86_64-CHECKSUM", url)
+
+    def test_fedora_server_naming(self):
+        h = "b" * 64
+        name = "Fedora-Server-dvd-x86_64-44-1.7.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"SHA256 ({name}) = {h}") as g:
+            got = tv.resolve_fedora(name)
+        self.assertEqual(got[0], h)
+        self.assertIn("/Server/x86_64/iso/Fedora-Server-44-1.7-x86_64-CHECKSUM", g.call_args[0][0])
+
+    def test_rocky_major_only_url(self):
+        h = "c" * 64
+        name = "Rocky-9.8-x86_64-dvd.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"SHA256 ({name}) = {h}") as g:
+            got = tv.resolve_rocky(name)
+        self.assertEqual(got[0], h)
+        self.assertIn("/pub/rocky/9/isos/x86_64/CHECKSUM", g.call_args[0][0])
+
+    def test_qubes_picks_sha256_line(self):
+        name = "Qubes-R4.3.0-x86_64.iso"
+        body = ("0" * 32 + f" *{name}\n" + "9" * 64 + f" *{name}\n" + "8" * 128 + f" *{name}\n")
+        with mock.patch.object(tv, "http_get", return_value=body):
+            got = tv.resolve_qubes(name)
+        self.assertEqual(got[:2], ("9" * 64, "sha256"))
+
+    def test_mageia_sha512(self):
+        h = "f" * 128
+        name = "Mageia-9-x86_64.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h}  {name}\n"):
+            got = tv.resolve_mageia(name)
+        self.assertEqual(got[:2], (h, "sha512"))
+
+    def test_rpm_resolvers_ignore_other_distros(self):
+        for r in (tv.resolve_almalinux, tv.resolve_rocky, tv.resolve_fedora,
+                  tv.resolve_mageia, tv.resolve_qubes):
+            self.assertIsNone(r("debian-13.5.0-amd64-netinst.iso"))
+
+
+class FetchRetryTests(unittest.TestCase):
+    def test_retries_past_empty_200(self):
+        with mock.patch.object(tv, "http_get", side_effect=["", "  \n", "deadbeef  f.iso"]):
+            self.assertEqual(tv._fetch("u"), "deadbeef  f.iso")
+
+    def test_all_empty_raises(self):
+        with mock.patch.object(tv, "http_get", return_value=""):
+            with self.assertRaises(tv.NoChecksumSource):
+                tv._fetch("u", retries=2)
+
+
+class DebFamilyResolverTests(unittest.TestCase):
+    def test_debian_medium_selection(self):
+        h = "a" * 64
+        for fn, medium in [("debian-13.5.0-amd64-DVD-1.iso", "iso-dvd"),
+                           ("debian-13.5.0-arm64-netinst.iso", "iso-cd")]:
+            with mock.patch.object(tv, "http_get", return_value=f"{h}  {fn}") as g:
+                got = tv.resolve_debian(fn)
+            self.assertEqual(got[0], h)
+            self.assertIn(f"/{medium}/SHA256SUMS", g.call_args[0][0])
+
+    def test_ubuntu_flavor_url(self):
+        h = "b" * 64
+        name = "ubuntu-budgie-26.04-desktop-amd64.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h} *{name}") as g:
+            got = tv.resolve_ubuntu_flavor(name)
+        self.assertEqual(got[0], h)
+        self.assertIn("/ubuntu-budgie/releases/26.04/release/SHA256SUMS", g.call_args[0][0])
+
+    def test_parrot_picks_sha256_among_three(self):
+        name = "Parrot-security-7.2_amd64.iso"
+        body = ("0" * 32 + f"  {name}\n" + "1" * 64 + f"  {name}\n" + "2" * 128 + f"  {name}\n")
+        with mock.patch.object(tv, "http_get", return_value=body):
+            got = tv.resolve_parrot(name)
+        self.assertEqual(got[:2], ("1" * 64, "sha256"))
+
+    def test_neon_url_from_stamp(self):
+        h = "c" * 64
+        name = "neon-user-20260528-1324.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h} *{name}") as g:
+            got = tv.resolve_neon(name)
+        self.assertEqual(got[0], h)
+        self.assertIn("/neon/images/user/current/neon-user-20260528-1324.sha256sum", g.call_args[0][0])
+
+    def test_neon_desktop_url_from_stamp(self):
+        h = "c" * 64
+        name = "neon-user-desktop-20260617-1054.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h}  {name}") as g:
+            got = tv.resolve_neon(name)
+        self.assertEqual(got[0], h)
+        self.assertIn(
+            "/neon/images/desktop/user/20260617-1054/neon-user-desktop-20260617-1054.sha256sum",
+            g.call_args[0][0],
+        )
+
+    def test_neon_desk_url_from_stamp(self):
+        h = "d" * 64
+        name = "neon-user-desk-20261016-0658.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h}  {name}") as g:
+            got = tv.resolve_neon(name)
+        self.assertEqual(got[0], h)
+        self.assertIn(
+            "/neon/images/desk/user/20261016-0658/neon-user-desk-20261016-0658.sha256sum",
+            g.call_args[0][0],
+        )
+
+
+class MiscResolverTests(unittest.TestCase):
+    def test_mx_desktop_dir_mapping(self):
+        h = "d" * 64
+        for fn, dirseg in [("MX-25.2_KDE_x64.iso", "/Final/KDE/"),
+                           ("MX-25.2_Xfce_ahs_x64.iso", "/Final/Xfce/"),
+                           ("MX-25.2_fluxbox_x64.iso", "/Final/Fluxbox/")]:
+            with mock.patch.object(tv, "http_get", return_value=f"{h}  {fn}") as g:
+                got = tv.resolve_mx(fn)
+            self.assertEqual(got[0], h)
+            self.assertIn(dirseg, g.call_args[0][0])
+
+    def test_antix_major_only_version_uses_major_directory(self):
+        h = "a" * 64
+        name = "antiX-26_x64-full.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h}  {name}") as g:
+            got = tv.resolve_antix(name)
+        self.assertEqual(got[0], h)
+        self.assertIn("/Final/antiX-26/", g.call_args[0][0])
+
+    def test_antix_point_release_uses_point_release_directory(self):
+        # SourceForge creates a separate top-level dir per point release
+        # (antiX-26.1/, not nested under antiX-26/) — regression test for a bug
+        # where the resolver's regex dropped the ".1" and always built the
+        # major-only URL, 404ing the instant a point release shipped.
+        h = "b" * 64
+        name = "antiX-26.1_x64-full.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h}  {name}") as g:
+            got = tv.resolve_antix(name)
+        self.assertEqual(got[0], h)
+        self.assertIn("/Final/antiX-26.1/", g.call_args[0][0])
+
+    def test_freebsd_bsd_format_and_versioned_checksum(self):
+        h = "e" * 64
+        name = "FreeBSD-15.0-RELEASE-amd64-dvd1.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"SHA256 ({name}) = {h}") as g:
+            got = tv.resolve_freebsd(name)
+        self.assertEqual(got[:2], (h, "sha256"))
+        self.assertIn("/ISO-IMAGES/15.0/CHECKSUM.SHA256-FreeBSD-15.0-RELEASE-amd64", g.call_args[0][0])
+
+    def test_netbsd_sha512_bsd(self):
+        h = "f" * 128
+        name = "NetBSD-10.1-amd64.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"SHA512 ({name}) = {h}"):
+            got = tv.resolve_netbsd(name)
+        self.assertEqual(got[:2], (h, "sha512"))
+
+    def test_netbsd_install_image_sha512_bsd(self):
+        h = "e" * 128
+        name = "NetBSD-11.0-amd64-install.img.gz"
+        with mock.patch.object(tv, "http_get", return_value=f"SHA512 ({name}) = {h}"):
+            got = tv.resolve_netbsd(name)
+        self.assertEqual(got[:2], (h, "sha512"))
+
+    def test_cachyos_desktop_sha256_gnu(self):
+        h = "c" * 64
+        name = "cachyos-desktop-linux-260809.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h}  {name}") as g:
+            got = tv.resolve_cachyos(name)
+        self.assertEqual(got[:2], (h, "sha256"))
+        self.assertIn("/ISO/desktop/260809/", g.call_args[0][0])
+
+    def test_kaos_sha256_from_download_page(self):
+        h = "2" * 64
+        name = "KaOS-2026.09-x86_64.iso"
+        page = f'<span> SHA256SUM KaOS 2026.09 </span> <span class="text-yellow-500">\n{h}\n</span>'
+        with mock.patch.object(tv, "http_get", return_value=page) as g:
+            got = tv.resolve_kaos(name)
+        self.assertEqual(got[:2], (h, "sha256"))
+        # kaosx.us 403s urllib's default UA specifically (bare/curl UA is fine) —
+        # regression guard for that ua=True requirement.
+        self.assertTrue(g.call_args.kwargs.get("ua"))
+
+    def test_kaos_ignores_other_version(self):
+        page = '<span> SHA256SUM KaOS 2026.08 </span> <span class="text-yellow-500">\n' + "a" * 64 + '\n</span>'
+        with mock.patch.object(tv, "http_get", return_value=page):
+            with self.assertRaises(tv.NoChecksumSource):
+                tv.resolve_kaos("KaOS-2026.09-x86_64.iso")
+
+    def test_cachyos_ignores_handheld_edition(self):
+        # Handheld was dropped 2026-09-30 after a checksum MISMATCH traced to the
+        # community torrent's stale piece hashes (confirmed the origin ISO itself
+        # was correct via direct HTTP fetch) — the resolver no longer claims to
+        # cover it.
+        self.assertIsNone(tv.resolve_cachyos("cachyos-handheld-linux-260628.iso"))
+
+    def test_netbsd_dvd_sha512_bsd(self):
+        h = "d" * 128
+        name = "NetBSD-11.0-amd64-dvd.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"SHA512 ({name}) = {h}"):
+            got = tv.resolve_netbsd(name)
+        self.assertEqual(got[:2], (h, "sha512"))
+
+    def test_netbsd_ignores_unrelated_filename(self):
+        self.assertIsNone(tv.resolve_netbsd("NetBSD-11.0-amd64-live.img.gz"))
+
+    def test_is_image_recognizes_img_gz(self):
+        self.assertTrue(tv._is_image("NetBSD-11.0-amd64-install.img.gz"))
+
+    def test_systemrescue_star_format(self):
+        h = "1" * 64
+        name = "systemrescue-13.00-amd64.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h} *{name}"):
+            got = tv.resolve_systemrescue(name)
+        self.assertEqual(got[0], h)
+
+    def test_truenas_bare_hash_and_codename(self):
+        h = "2" * 64
+        name = "TrueNAS-SCALE-25.10.3.1.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h}\n") as g:
+            got = tv.resolve_truenas(name)
+        self.assertEqual(got[:2], (h, "sha256"))
+        self.assertIn("/TrueNAS-SCALE-Goldeye/25.10.3.1/", g.call_args[0][0])
+
+    def test_truenas_unknown_train_raises(self):
+        with self.assertRaises(tv.NoChecksumSource):
+            tv.resolve_truenas("TrueNAS-SCALE-99.99.0.iso")
+
+    def test_raspios_variant_repo(self):
+        h = "3" * 64
+        for fn, repo in [("2026-04-21-raspios-trixie-arm64.img.xz", "raspios_arm64"),
+                         ("2026-04-21-raspios-trixie-arm64-full.img.xz", "raspios_full_arm64"),
+                         ("2026-04-21-raspios-trixie-arm64-lite.img.xz", "raspios_lite_arm64")]:
+            with mock.patch.object(tv, "http_get", return_value=f"{h}  {fn}") as g:
+                got = tv.resolve_raspios(fn)
+            self.assertEqual(got[0], h)
+            self.assertIn(f"/{repo}/images/{repo}-2026-04-21/", g.call_args[0][0])
+
+    def test_raspios_date_plus_one_fallback(self):
+        # File is dated 2026-06-18 but the release directory is 2026-06-19.
+        fn = "2026-06-18-raspios-trixie-arm64.img.xz"
+        h = "a" * 64
+        with mock.patch.object(tv, "_fetch",
+                side_effect=[tv.NoChecksumSource("404"), f"{h}  {fn}"]) as f:
+            got = tv.resolve_raspios(fn)
+        self.assertEqual(got[0], h)
+        urls = [call[0][0] for call in f.call_args_list]
+        self.assertIn("raspios_arm64-2026-06-18/", urls[0])
+        self.assertIn("raspios_arm64-2026-06-19/", urls[1])
+
+    def test_zorin_label_through_html(self):
+        h = "4" * 64
+        page = f"<li><strong>Zorin OS 18.1 Core 64-bit:</strong> <code>{h}</code></li>"
+        with mock.patch.object(tv, "http_get", return_value=page):
+            got = tv.resolve_zorin("Zorin-OS-18.1-Core-64-bit.iso")
+        self.assertEqual(got[:2], (h, "sha256"))
+
+    def test_slackware_md5(self):
+        h = "a" * 32
+        name = "slackware64-15.0-install-dvd.iso"
+        with mock.patch.object(tv, "http_get", return_value=f"{h}  {name}"):
+            got = tv.resolve_slackware(name)
+        self.assertEqual(got[:2], (h, "md5"))
+
+
+class UbuntuBaseNoteTests(unittest.TestCase):
+    def test_rescuezilla_codename_mapped(self):
+        self.assertEqual(tv.ubuntu_base_note("rescuezilla-2.6.2-64bit.resolute.iso"), "Ubuntu 26.04 base")
+        self.assertEqual(tv.ubuntu_base_note("rescuezilla-2.6.2-64bit.questing.iso"), "Ubuntu 25.10 base")
+
+    def test_unknown_codename_and_other_distros_blank(self):
+        self.assertEqual(tv.ubuntu_base_note("rescuezilla-2.6.2-64bit.zztop.iso"), "")  # unknown codename
+        self.assertEqual(tv.ubuntu_base_note("nixos-graphical-26.05.889.b51242d7d436-x86_64-linux.iso"), "")
+
+
+class VerifyTorrentTests(unittest.TestCase):
+    def _setup(self, d, name, content, *, declared_len=None, write_payload=True, files=None):
+        tpath = Path(d) / "t.torrent"
+        if files is not None:
+            write_torrent(tpath, name, files=files)
+        else:
+            write_torrent(tpath, name, length=declared_len if declared_len is not None else len(content))
+        if write_payload:
+            (Path(d) / name).write_bytes(content)
+        return str(tpath)
+
+    def test_ok_when_hash_matches(self):
+        with tempfile.TemporaryDirectory() as d:
+            content = b"genuine iso bytes" * 100
+            name = "nixos-graphical-26.05.889.b51242d7d436-x86_64-linux.iso"
+            t = self._setup(d, name, content)
+            h = hashlib.sha256(content).hexdigest()
+            with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual([r[1] for r in rows], ["OK"])
+
+    def test_ok_detail_includes_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            content = b"genuine iso bytes" * 100
+            name = "nixos-graphical-26.05.889.b51242d7d436-x86_64-linux.iso"
+            t = self._setup(d, name, content)
+            h = hashlib.sha256(content).hexdigest()
+            with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")):
+                rows = tv.verify_torrent(t)
+            self.assertIn(tv.tpa.human_size(len(content)), rows[0][2])
+
+    def test_weak_hash_ok_is_flagged(self):
+        # An MD5 match is still OK, but the detail must flag it as weak.
+        with tempfile.TemporaryDirectory() as d:
+            content = b"clonezilla bytes" * 10
+            name = "clonezilla-live-3.3.2-31-amd64.iso"
+            t = self._setup(d, name, content)
+            h = hashlib.md5(content).hexdigest()
+            with mock.patch.object(tv, "official_checksum", return_value=(h, "md5", "src")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "OK")
+            self.assertIn("weak hash", rows[0][2])
+
+    def test_strong_hash_ok_not_flagged(self):
+        with tempfile.TemporaryDirectory() as d:
+            content = b"genuine" * 10
+            name = "nixos-graphical-26.05.889.b51242d7d436-x86_64-linux.iso"
+            t = self._setup(d, name, content)
+            h = hashlib.sha256(content).hexdigest()
+            with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "OK")
+            self.assertNotIn("weak", rows[0][2])
+
+    def test_mismatch_when_hash_differs(self):
+        with tempfile.TemporaryDirectory() as d:
+            content = b"tampered" * 100
+            name = "nixos-graphical-26.05.889.b51242d7d436-x86_64-linux.iso"
+            t = self._setup(d, name, content)
+            with mock.patch.object(tv, "official_checksum", return_value=("0" * 64, "sha256", "src")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "MISMATCH")
+
+    def test_pending_when_incomplete(self):
+        with tempfile.TemporaryDirectory() as d:
+            content = b"half"
+            name = "x.iso"
+            t = self._setup(d, name, content, declared_len=999999)
+            # official_checksum must never be consulted for an incomplete file.
+            with mock.patch.object(tv, "official_checksum", side_effect=AssertionError("hashed a partial!")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "PENDING")
+            self.assertIn("incomplete", rows[0][2])
+
+    def test_pending_when_payload_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = self._setup(d, "x.iso", b"unused", declared_len=10, write_payload=False)
+            rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "PENDING")
+
+    def test_skip_when_no_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            content = b"some distro" * 10
+            name = "totally-unknown-distro-1.0-amd64.iso"
+            t = self._setup(d, name, content)
+            rows = tv.verify_torrent(t)  # real official_checksum -> None
+            self.assertEqual(rows[0][1], "SKIP")
+
+    def test_single_file_non_image_skips_as_no_image(self):
+        # A single-file non-image payload should report "no disk image", not
+        # "no checksum source" — symmetric with multi-file filtering.
+        with tempfile.TemporaryDirectory() as d:
+            t = self._setup(d, "release-notes.txt", b"hello there")
+            rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "SKIP")
+            self.assertIn("no disk image", rows[0][2])
+
+    def test_skip_multi_file_no_image(self):
+        # A multi-file torrent with no .iso/.img inside (e.g. modarchive music) -> SKIP.
+        with tempfile.TemporaryDirectory() as d:
+            files = [{b"length": 100, b"path": [b"a.mod.zip"]}, {b"length": 200, b"path": [b"b.mod.zip"]}]
+            t = self._setup(d, "modarchive_2020_additions", b"", files=files, write_payload=False)
+            rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "SKIP")
+            self.assertIn("no disk image", rows[0][2])
+
+    def test_multi_file_verifies_inner_image(self):
+        # Multi-file torrent wrapping a real .iso in a directory -> reach inside and verify.
+        with tempfile.TemporaryDirectory() as d:
+            iso = "Rocky-10.2-x86_64-dvd1.iso"
+            dirname = "Rocky-10.2-x86_64-dvd1"
+            content = b"rocky bytes" * 50
+            files = [{b"length": len(content), b"path": [iso.encode()]}]
+            t = self._setup(d, dirname, b"", files=files, write_payload=False)
+            payload_dir = Path(d) / dirname
+            payload_dir.mkdir()
+            (payload_dir / iso).write_bytes(content)
+            h = hashlib.sha256(content).hexdigest()
+            with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual(rows, [(iso, "OK", rows[0][2])])
+
+    def test_multi_file_multiple_images_verifies_each_present(self):
+        # AlmaLinux-style bundle of several ISOs; only the ones on disk are verified.
+        with tempfile.TemporaryDirectory() as d:
+            dirname = "AlmaLinux-10.2-x86_64"
+            boot, dvd = "AlmaLinux-10.2-x86_64-boot.iso", "AlmaLinux-10.2-x86_64-dvd.iso"
+            cb = b"boot" * 30
+            files = [{b"length": len(cb), b"path": [boot.encode()]},
+                     {b"length": 9999, b"path": [dvd.encode()]}]  # dvd not on disk
+            t = self._setup(d, dirname, b"", files=files, write_payload=False)
+            (Path(d) / dirname).mkdir()
+            (Path(d) / dirname / boot).write_bytes(cb)  # only boot present
+            h = hashlib.sha256(cb).hexdigest()
+            with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")):
+                rows = tv.verify_torrent(t)
+            # Only the present image yields a row; the absent dvd is silently skipped.
+            self.assertEqual(rows, [(boot, "OK", rows[0][2])])
+
+    def test_single_file_slash_in_name_matches_client_flattened_name(self):
+        # Same sanitization applies to a single-file torrent's name, for
+        # symmetry with the multi-file case below (real clients strip `/`
+        # from whatever info.name is, single- or multi-file alike).
+        with tempfile.TemporaryDirectory() as d:
+            name = "weird/name.iso"
+            content = b"content" * 20
+            t = self._setup(d, name, content, write_payload=False)
+            (Path(d) / "weirdname.iso").write_bytes(content)
+            h = hashlib.sha256(content).hexdigest()
+            with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "OK")
+
+    def test_multi_file_slash_in_name_matches_client_flattened_dir(self):
+        # Real-world case: Haiku's own official torrent names itself
+        # "Haiku R1/beta6 (x86_64)". qBittorrent/libtorrent strips the `/`
+        # outright when creating the directory (confirmed empirically) rather
+        # than nesting "Haiku R1/beta6 (x86_64)/file" as two directory levels —
+        # _image_targets must look in the same flattened place the client does.
+        with tempfile.TemporaryDirectory() as d:
+            name = "Haiku R1/beta6 (x86_64)"
+            iso = "haiku-r1beta6-x86_64-anyboot.iso"
+            content = b"haiku bytes" * 50
+            files = [{b"length": len(content), b"path": [iso.encode()]}]
+            t = self._setup(d, name, b"", files=files, write_payload=False)
+            flattened_dir = Path(d) / "Haiku R1beta6 (x86_64)"
+            flattened_dir.mkdir()
+            (flattened_dir / iso).write_bytes(content)
+            h = hashlib.sha256(content).hexdigest()
+            with mock.patch.object(tv, "official_checksum", return_value=(h, "sha256", "src")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual(rows, [(iso, "OK", rows[0][2])])
+
+    def test_rejects_traversal_in_name(self):
+        # Patch _image_targets — the first step after the guard, where path
+        # construction begins — to prove the guard takes the early-return path
+        # before any path is built/stat'd/hashed (not merely before checksum lookup).
+        with tempfile.TemporaryDirectory() as d:
+            t = self._setup(d, "../../etc/shadow", b"x", declared_len=1, write_payload=False)
+            with mock.patch.object(tv, "_image_targets",
+                                   side_effect=AssertionError("reached path construction")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "UNSAFE")
+            self.assertIn("unsafe", rows[0][2])
+
+    def test_rejects_traversal_in_multifile_segment(self):
+        with tempfile.TemporaryDirectory() as d:
+            files = [{b"length": 10, b"path": [b"..", b"escape.iso"]}]
+            t = self._setup(d, "bundle", b"", files=files, write_payload=False)
+            with mock.patch.object(tv, "_image_targets",
+                                   side_effect=AssertionError("reached path construction")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "UNSAFE")
+            self.assertIn("unsafe", rows[0][2])
+
+    def test_unparseable_torrent_is_unsafe_not_skip(self):
+        # A corrupt .torrent must be surfaced (UNSAFE), not hidden in the SKIP count.
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "bad.torrent"
+            t.write_bytes(b"not bencode at all")
+            rows = tv.verify_torrent(str(t))
+            self.assertEqual(rows[0][1], "UNSAFE")
+
+    def test_symlink_payload_refused_before_hashing(self):
+        # A safe-looking name that is actually a symlink must be refused (UNSAFE)
+        # before official_checksum/hashing — Codex's symlink-hardening point.
+        with tempfile.TemporaryDirectory() as d:
+            real = Path(d) / "real.bin"
+            real.write_bytes(b"data")
+            link = Path(d) / "foo.iso"
+            link.symlink_to(real)
+            write_torrent(Path(d) / "t.torrent", "foo.iso", length=4)
+            with mock.patch.object(tv, "official_checksum",
+                                   side_effect=AssertionError("reached checksum on a symlink!")):
+                rows = tv.verify_torrent(str(Path(d) / "t.torrent"))
+            self.assertEqual(rows[0][1], "UNSAFE")
+            self.assertIn("symlink", rows[0][2])
+
+    def test_planned_hash_bytes_counts_only_complete(self):
+        with tempfile.TemporaryDirectory() as d:
+            complete = b"x" * 100
+            write_torrent(Path(d) / "a.torrent", "a.iso", length=len(complete))
+            (Path(d) / "a.iso").write_bytes(complete)
+            write_torrent(Path(d) / "b.torrent", "b.iso", length=999)  # incomplete
+            (Path(d) / "b.iso").write_bytes(b"short")
+            write_torrent(Path(d) / "c.torrent", "c.iso", length=50)   # missing on disk
+            selected = sorted(str(p) for p in Path(d).glob("*.torrent"))
+            self.assertEqual(tv.planned_hash_bytes(selected), len(complete))
+
+    def test_dangling_symlink_refused_not_pending(self):
+        # Locks the is_symlink()-before-exists() ordering: exists() follows the link, so
+        # a dangling symlink must be UNSAFE, not PENDING (missing).
+        with tempfile.TemporaryDirectory() as d:
+            write_torrent(Path(d) / "t.torrent", "foo.iso", length=4)
+            (Path(d) / "foo.iso").symlink_to(Path(d) / "nonexistent-target.bin")  # dangling
+            with mock.patch.object(tv, "official_checksum",
+                                   side_effect=AssertionError("reached checksum on a symlink!")):
+                rows = tv.verify_torrent(str(Path(d) / "t.torrent"))
+            self.assertEqual(rows[0][1], "UNSAFE")
+            self.assertIn("symlink", rows[0][2])
+
+    def test_directory_payload_refused_not_hashed(self):
+        # A directory sharing the payload name, with info.length set to the dir's stat
+        # size, must be UNSAFE (not reach open() -> IsADirectoryError). Also excluded
+        # from the planned-bytes denominator.
+        with tempfile.TemporaryDirectory() as d:
+            payload = Path(d) / "x.iso"
+            payload.mkdir()
+            dir_size = payload.stat().st_size  # match declared length to dodge the size guards
+            write_torrent(Path(d) / "t.torrent", "x.iso", length=dir_size)
+            with mock.patch.object(tv, "official_checksum",
+                                   side_effect=AssertionError("tried to hash a directory!")):
+                rows = tv.verify_torrent(str(Path(d) / "t.torrent"))
+            self.assertEqual(rows[0][1], "UNSAFE")
+            self.assertIn("not a regular file", rows[0][2])
+            self.assertEqual(tv.planned_hash_bytes([str(Path(d) / "t.torrent")]), 0)
+
+    def test_oversize_payload_is_unsafe_not_pending(self):
+        # A file larger than its declared length is anomalous (appended data / wrong
+        # file), not a download-in-progress — must be UNSAFE, not PENDING, and not hashed.
+        with tempfile.TemporaryDirectory() as d:
+            write_torrent(Path(d) / "t.torrent", "big.iso", length=10)
+            (Path(d) / "big.iso").write_bytes(b"x" * 50)  # 50 > declared 10
+            with mock.patch.object(tv, "official_checksum",
+                                   side_effect=AssertionError("hashed an oversize file!")):
+                rows = tv.verify_torrent(str(Path(d) / "t.torrent"))
+            self.assertEqual(rows[0][1], "UNSAFE")
+            self.assertIn("larger than declared", rows[0][2])
+
+    def test_nonpositive_length_is_unsafe(self):
+        # 0/negative declared length (corrupt metadata) must be refused, not divide-by-zero.
+        with tempfile.TemporaryDirectory() as d:
+            write_torrent(Path(d) / "t.torrent", "z.iso", length=0)
+            (Path(d) / "z.iso").write_bytes(b"")  # exists, 0 bytes
+            rows = tv.verify_torrent(str(Path(d) / "t.torrent"))
+            self.assertEqual(rows[0][1], "UNSAFE")
+
+    def test_planned_hash_bytes_excludes_unsafe_payloads(self):
+        # Mirrors the verify-loop refusals: a symlink payload and an unsafe empty path
+        # segment must NOT be counted, only the clean complete file.
+        with tempfile.TemporaryDirectory() as d:
+            clean = b"y" * 64
+            write_torrent(Path(d) / "a.torrent", "a.iso", length=len(clean))
+            (Path(d) / "a.iso").write_bytes(clean)
+            target = Path(d) / "real-b.bin"
+            target.write_bytes(b"z" * 64)
+            write_torrent(Path(d) / "b.torrent", "b.iso", length=64)
+            (Path(d) / "b.iso").symlink_to(target)  # symlink, "complete" by size — excluded
+            # multi-file with an empty "" path segment -> unsafe_files_path returns "" (falsy
+            # but not None) -> must be excluded; guards the `is not None` fix.
+            write_torrent(Path(d) / "c.torrent", "cdir", files=[{b"length": 10, b"path": [b""]}])
+            selected = sorted(str(p) for p in Path(d).glob("*.torrent"))
+            self.assertEqual(tv.planned_hash_bytes(selected), len(clean))
+
+    def test_planned_hash_bytes_excludes_parent_symlink_escape(self):
+        # The image file itself isn't a symlink, but its parent (the torrent root dir)
+        # is a symlink pointing outside the torrent dir -> realpath escapes -> excluded.
+        with tempfile.TemporaryDirectory() as outside, tempfile.TemporaryDirectory() as d:
+            (Path(outside) / "img.iso").write_bytes(b"q" * 32)
+            (Path(d) / "bundle").symlink_to(outside)  # torrent root dir -> outside
+            write_torrent(Path(d) / "t.torrent", "bundle", files=[{b"length": 32, b"path": [b"img.iso"]}])
+            self.assertEqual(tv.planned_hash_bytes([str(Path(d) / "t.torrent")]), 0)
+
+    def test_nosrc_when_recognized_but_unfetchable(self):
+        with tempfile.TemporaryDirectory() as d:
+            content = b"iso" * 10
+            name = "nixos-graphical-26.05.889.b51242d7d436-x86_64-linux.iso"
+            t = self._setup(d, name, content)
+            with mock.patch.object(tv, "official_checksum",
+                                   side_effect=tv.NoChecksumSource("503")):
+                rows = tv.verify_torrent(t)
+            self.assertEqual(rows[0][1], "NOSRC")
+
+
+class YamlQuoteTests(unittest.TestCase):
+    def test_newline_does_not_break_out_of_scalar(self):
+        # A hostile name with a newline must stay a single-line escaped scalar.
+        q = tv._yaml_quote("evil\nname\twith\rctrl")
+        self.assertNotIn("\n", q)
+        self.assertNotIn("\r", q)
+        self.assertNotIn("\t", q)
+        self.assertEqual(q, r'"evil\nname\twith\rctrl"')
+
+    def test_emit_yaml_hostile_name_stays_one_line(self):
+        out = tv.emit_yaml([("a\nb.iso", "UNSAFE", "x")], 1, {"UNSAFE": 1})
+        name_lines = [ln for ln in out.splitlines() if ln.lstrip().startswith("- name:")]
+        self.assertEqual(len(name_lines), 1)  # the newline didn't spill onto a new line
+
+
+class MainDisplayTests(unittest.TestCase):
+    def test_unsafe_shown_but_benign_skip_hidden(self):
+        import contextlib
+        import io
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            write_torrent(Path(d) / "evil.torrent", "../../etc/shadow", length=1)
+            content = b"x" * 20
+            write_torrent(Path(d) / "benign.torrent", "totally-unknown-distro-1.0-amd64.iso",
+                          length=len(content))
+            (Path(d) / "totally-unknown-distro-1.0-amd64.iso").write_bytes(content)
+            buf = io.StringIO()
+            argv = ["torrent_verify.py", "--torrent-dir", d, "--no-color"]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(buf):
+                rc = tv.main()
+            out = buf.getvalue()
+        self.assertIn("../../etc/shadow", out)           # UNSAFE row is printed
+        self.assertNotIn("totally-unknown-distro", out)  # benign SKIP row is hidden
+        self.assertIn("UNSAFE", out)                     # and counted in the summary
+        self.assertIn("use --show-skips", out)           # hint shown since a SKIP was hidden
+        self.assertEqual(rc, 0)
+
+    def test_show_skips_reveals_benign_skip(self):
+        import contextlib
+        import io
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            content = b"x" * 20
+            write_torrent(Path(d) / "benign.torrent", "totally-unknown-distro-1.0-amd64.iso",
+                          length=len(content))
+            (Path(d) / "totally-unknown-distro-1.0-amd64.iso").write_bytes(content)
+            buf = io.StringIO()
+            argv = ["torrent_verify.py", "--torrent-dir", d, "--no-color", "--show-skips"]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(buf):
+                tv.main()
+            out = buf.getvalue()
+        self.assertIn("totally-unknown-distro", out)   # now shown with --show-skips
+        self.assertNotIn("use --show-skips", out)      # ...so the hint is suppressed
+
+    def test_multiple_filters_select_union(self):
+        import contextlib
+        import io
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            for name in (
+                "alpha-linux-1.0-amd64.iso",
+                "beta-linux-1.0-amd64.iso",
+                "gamma-linux-1.0-amd64.iso",
+            ):
+                write_torrent(Path(d) / f"{name}.torrent", name, length=4)
+                (Path(d) / name).write_bytes(b"data")
+            buf = io.StringIO()
+            argv = [
+                "torrent_verify.py",
+                "--torrent-dir",
+                d,
+                "--no-color",
+                "--show-skips",
+                "alpha",
+                "beta",
+            ]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(buf):
+                rc = tv.main()
+            out = buf.getvalue()
+
+        self.assertEqual(rc, 0)
+        self.assertIn("Verifying 2 torrent(s)", out)
+        self.assertIn("alpha-linux-1.0-amd64.iso", out)
+        self.assertIn("beta-linux-1.0-amd64.iso", out)
+        self.assertNotIn("gamma-linux-1.0-amd64.iso", out)
+
+    def test_fail_on_flags(self):
+        import contextlib
+        import io
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            write_torrent(Path(d) / "evil.torrent", "../../x", length=1)      # -> UNSAFE
+            write_torrent(Path(d) / "pend.torrent", "missing.iso", length=10)  # -> PENDING (no file)
+
+            def run(extra):
+                argv = ["torrent_verify.py", "--torrent-dir", d, "--no-color", *extra]
+                with mock.patch.object(sys, "argv", argv), \
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):  # keep the FAIL line out of test output
+                    return tv.main()
+
+            self.assertEqual(run([]), 0)                    # advisory by default
+            self.assertEqual(run(["--fail-on-unsafe"]), 1)  # an UNSAFE is present
+            self.assertEqual(run(["--fail-on-pending"]), 1)  # a PENDING is present
+            self.assertEqual(run(["--fail-on-nosrc"]), 0)   # no NOSRC -> still passes
+
+    def test_yaml_output(self):
+        import contextlib
+        import io
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            write_torrent(Path(d) / "evil.torrent", "../../x", length=1)  # -> UNSAFE
+            content = b"x" * 20
+            write_torrent(Path(d) / "b.torrent", "totally-unknown-1.0-amd64.iso", length=len(content))
+            (Path(d) / "totally-unknown-1.0-amd64.iso").write_bytes(content)  # -> SKIP (no source)
+            buf = io.StringIO()
+            argv = ["torrent_verify.py", "--torrent-dir", d, "--yaml"]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(buf):
+                rc = tv.main()
+            out = buf.getvalue()
+        self.assertIn("results:", out)
+        self.assertIn("status: UNSAFE", out)
+        self.assertIn("status: SKIP", out)  # YAML includes SKIP rows (machine output is complete)
+        self.assertIn("../../x", out)
+        self.assertEqual(rc, 0)
+        # If PyYAML is available, prove the hand-rolled output is actually valid YAML.
+        try:
+            import yaml
+        except ImportError:
+            return
+        doc = yaml.safe_load(out)
+        self.assertEqual(doc["summary"]["unsafe"], 1)
+        self.assertEqual(doc["summary"]["skip"], 1)
+        self.assertEqual(len(doc["results"]), 2)
+
+    def test_fail_on_nosrc_positive(self):
+        import contextlib
+        import io
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            content = b"x" * 16
+            write_torrent(Path(d) / "x.torrent", "img.iso", length=len(content))
+            (Path(d) / "img.iso").write_bytes(content)  # complete -> reaches checksum lookup
+            argv = ["torrent_verify.py", "--torrent-dir", d, "--no-color", "--fail-on-nosrc"]
+            with mock.patch.object(tv, "official_checksum", side_effect=tv.NoChecksumSource("503")), \
+                    mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = tv.main()
+            self.assertEqual(rc, 1)  # NOSRC present + opted in -> non-zero
+
+
+if __name__ == "__main__":
+    unittest.main()

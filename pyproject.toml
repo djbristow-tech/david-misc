@@ -1,0 +1,28 @@
+[tool.ruff]
+# System Pythons differ across machines; target the lowest maintained line.
+target-version = "py312"
+line-length = 100
+
+# Uses Ruff's default lint rules (pyflakes `F` + a curated pycodestyle `E`
+# subset), which keep the maintained code (torrent_freshness.py et al.) clean
+# while still catching real bugs: undefined names, unused imports/vars,
+# f-string mistakes, etc. Opinionated rule groups (pyupgrade `UP`, isort `I`,
+# bugbear `B`) are intentionally left off — on this code they only produced
+# style churn and in-context false positives, not actual defects. Enable them
+# ad hoc with e.g. `ruff check --select UP` if you ever want the suggestions.
+
+[tool.ruff.lint.per-file-ignores]
+# Graphics / screensaver scripts use a deliberate compact style:
+#   E701/E702  one-liner `if x: y` and `a=1; b=2`
+#   E741       short loop names (l, I, O) in tight math loops
+#   F403/F405  `from OpenGL.GL import *` is idiomatic PyOpenGL
+"maze.py"                    = ["E701", "E702", "E741", "F403", "F405"]
+"maze_curses.py"             = ["E701", "E702", "E741", "F403", "F405"]
+"maze_curses_save.py"        = ["E701", "E702", "E741", "F403", "F405"]
+"pipes.py"                   = ["E701", "E702", "E741", "F403", "F405"]
+"pipes-1.py"                 = ["E701", "E702", "E741", "F403", "F405"]
+"center_attractor.py"        = ["E701", "E702", "E741", "F403", "F405"]
+"center_walker_fill.py"      = ["E701", "E702", "E741", "F403", "F405"]
+"dla_circle.py"              = ["E701", "E702", "E741", "F403", "F405"]
+"pixel_permutation_erase.py" = ["E701", "E702", "E741", "F403", "F405"]
+"test_pygame.py"             = ["E701", "E702", "E741", "F403", "F405"]
