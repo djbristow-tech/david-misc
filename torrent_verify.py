@@ -382,7 +382,9 @@ def resolve_almalinux(name: str):
 
 
 def resolve_rocky(name: str):
-    m = re.fullmatch(r"Rocky-(\d+)\.\d+-(x86_64|aarch64)-\w+\.iso", name)
+    # Since 9.9/10.3 (2026-11) the ISOs carry a build stamp, e.g.
+    # Rocky-9.9-20261112.0-x86_64-dvd.iso; CHECKSUM lists that name too.
+    m = re.fullmatch(r"Rocky-(\d+)\.\d+(?:-\d{8}\.\d+)?-(x86_64|aarch64)-\w+\.iso", name)
     if not m:
         return None
     major, arch = m.groups()
@@ -1234,8 +1236,10 @@ class ChecksumPrefetcher:
     looks up anything else directly. Daemon threads: Ctrl-C never waits on a
     network request in progress."""
 
-    def __init__(self, names: list[str], resolve=None, workers: int = CHECKSUM_WORKERS):
+    def __init__(self, names: list[str], resolve=None, workers: int = CHECKSUM_WORKERS,
+                 on_done=None):
         self._resolve = resolve or (lambda name: official_checksum(name))
+        self._on_done = on_done  # on_done(name, value, error) from the worker thread
         self._results: dict[str, dict] = {}
         order = list(dict.fromkeys(names))  # unique, first-seen order
         for name in order:
@@ -1257,6 +1261,11 @@ class ChecksumPrefetcher:
             except BaseException as e:  # handed to get(), which re-raises it
                 entry["error"] = e
             finally:
+                if self._on_done:
+                    try:
+                        self._on_done(name, entry.get("value"), entry.get("error"))
+                    except Exception:  # a display hook must never lose the result
+                        pass
                 entry["done"].set()
 
     def get(self, name: str):
@@ -1483,10 +1492,25 @@ def _main() -> int:
     # the checksum downloads in the background while the first images hash.
     ready = ready_images(selected, cache)
     total_bytes = sum(n for imgs in ready.values() for _img, n in imgs) if show_spinner else 0
+    progress = {"i": 0, "n": total, "done": 0, "cur": 0, "bytes": total_bytes}
     global _fetch_cache
     _fetch_cache = {}  # main() turns it off again when the run ends
-    prefetch = ChecksumPrefetcher([img for t in selected for img, _n in ready[t]])
-    progress = {"i": 0, "n": total, "done": 0, "cur": 0, "bytes": total_bytes}
+    # The % total counts every complete image, but one with no checksum source (SKIP)
+    # or an unreachable source (NOSRC) is never hashed. As each prefetched lookup comes
+    # back, drop those bytes from the total, or the bar stalls short of 100% (it
+    # stopped at 72% on 2026-12-05: 105 GiB of Bazzite/Rocky images had no source).
+    img_bytes: dict[str, int] = {}
+    for t in selected:
+        for img, n in ready[t]:
+            img_bytes[img] = img_bytes.get(img, 0) + n
+    bytes_lock = threading.Lock()
+
+    def drop_unhashable(name: str, value, error) -> None:
+        if show_spinner and ((error is None and value is None) or isinstance(error, NoChecksumSource)):
+            with bytes_lock:
+                progress["bytes"] -= img_bytes.get(name, 0)
+
+    prefetch = ChecksumPrefetcher(list(img_bytes), on_done=drop_unhashable)
     base_hasher = make_spinner_hasher(st, progress) if not yaml_mode else _default_hasher
     hashed = {"bytes": 0, "seconds": 0.0}   # for the closing timing line
 

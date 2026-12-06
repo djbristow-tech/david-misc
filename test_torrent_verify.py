@@ -369,6 +369,28 @@ class ChecksumPrefetcherTests(unittest.TestCase):
             pf.get("bad.iso")
         self.assertEqual(pf.get("late.iso"), ("h-late.iso", "sha256", "src"))  # not prefetched
 
+    def test_on_done_reports_each_result_and_cannot_lose_it(self):
+        import threading
+        seen, lock = [], threading.Lock()
+
+        def on_done(name, value, error):
+            with lock:
+                seen.append((name, value, type(error).__name__ if error else None))
+            raise RuntimeError("hook bug")   # must not affect get()
+
+        def resolve(name):
+            if name == "down.iso":
+                raise tv.NoChecksumSource("x")
+            return None if name == "none.iso" else ("h", "sha256", "s")
+        pf = tv.ChecksumPrefetcher(["ok.iso", "none.iso", "down.iso"], resolve, on_done=on_done)
+        self.assertEqual(pf.get("ok.iso"), ("h", "sha256", "s"))
+        self.assertIsNone(pf.get("none.iso"))
+        with self.assertRaises(tv.NoChecksumSource):
+            pf.get("down.iso")
+        self.assertEqual(sorted(seen), [("down.iso", None, "NoChecksumSource"),
+                                        ("none.iso", None, None),
+                                        ("ok.iso", ("h", "sha256", "s"), None)])
+
     def test_each_name_resolved_once_in_order(self):
         seen = []
         pf = tv.ChecksumPrefetcher(["c", "a", "c", "b"], lambda n: seen.append(n) or n, workers=1)
@@ -577,6 +599,19 @@ class RpmFamilyResolverTests(unittest.TestCase):
             got = tv.resolve_rocky(name)
         self.assertEqual(got[0], h)
         self.assertIn("/pub/rocky/9/isos/x86_64/CHECKSUM", g.call_args[0][0])
+
+    def test_rocky_build_stamped_names(self):
+        # Rocky 9.9/10.3 (2026-11) ISOs carry a build stamp; CHECKSUM lists those names.
+        for name, major in (("Rocky-9.9-20261112.0-x86_64-dvd.iso", "9"),
+                            ("Rocky-10.3-20261112.0-x86_64-dvd1.iso", "10"),
+                            ("Rocky-10.3-20261112.0-aarch64-minimal.iso", "10")):
+            arch = "aarch64" if "aarch64" in name else "x86_64"
+            h = "d" * 64
+            body = f"SHA256 (Rocky-{major}-latest-{arch}-dvd.iso) = {'0' * 64}\nSHA256 ({name}) = {h}\n"
+            with self.subTest(name=name), mock.patch.object(tv, "http_get", return_value=body) as g:
+                self.assertEqual(tv.resolve_rocky(name)[0], h)
+                self.assertIn(f"/pub/rocky/{major}/isos/{arch}/CHECKSUM", g.call_args[0][0])
+        self.assertIsNone(tv.resolve_rocky("Rocky-9.9-2026111.0-x86_64-dvd.iso"))  # not a stamp
 
     def test_qubes_picks_sha256_line(self):
         name = "Qubes-R4.3.0-x86_64.iso"
