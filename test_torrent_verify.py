@@ -231,6 +231,54 @@ class WindowsHasherTests(unittest.TestCase):
         self.assertTrue(tv.POWERSHELL.startswith("/nonexistent/"))
 
 
+class ReadOnceTests(unittest.TestCase):
+    """Each .torrent is read once (in parallel) and decoded once, with identical results."""
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = Path(d.name)
+        self.paths = []
+        for i in range(12):
+            t = self.dir / f"t{i}.torrent"
+            write_torrent(t, f"img{i}.iso", length=10 + i)
+            (self.dir / f"img{i}.iso").write_bytes(b"x" * (10 + i if i % 2 else 3))  # odd = complete
+            self.paths.append(str(t))
+        tv._decode_cached.cache_clear()
+
+    def test_read_torrents_reads_all_and_skips_unreadable(self):
+        missing = str(self.dir / "gone.torrent")
+        cache = tv.read_torrents(self.paths + [missing])
+        self.assertEqual(sorted(cache), sorted(self.paths))
+        self.assertEqual(cache[self.paths[0]], Path(self.paths[0]).read_bytes())
+
+    def test_results_match_reading_each_file_directly(self):
+        cache = tv.read_torrents(self.paths)
+        for t in self.paths:
+            self.assertEqual(tv.payload_name(t, cache[t]), tv.payload_name(t))
+        self.assertEqual(tv.planned_hash_bytes(self.paths, cache), tv.planned_hash_bytes(self.paths))
+        self.assertEqual(tv.planned_hash_bytes(self.paths), sum(10 + i for i in range(12) if i % 2))
+
+    def test_cached_bytes_are_decoded_once(self):
+        cache = tv.read_torrents(self.paths)
+        for t in self.paths:
+            tv.payload_name(t, cache[t])
+        tv.planned_hash_bytes(self.paths, cache)
+        info = tv._decode_cached.cache_info()
+        self.assertEqual((info.misses, info.hits), (len(self.paths), len(self.paths)))
+
+    def test_verify_torrent_with_and_without_cached_bytes(self):
+        cache = tv.read_torrents(self.paths)
+        with mock.patch.object(tv, "official_checksum", return_value=None):
+            for t in self.paths:
+                self.assertEqual(tv.verify_torrent(t, data=cache[t]), tv.verify_torrent(t))
+
+    def test_unreadable_torrent_reported_as_before(self):
+        missing = str(self.dir / "gone.torrent")
+        rows = tv.verify_torrent(missing, data=tv.read_torrents([missing]).get(missing))
+        self.assertEqual(rows[0][1], "UNSAFE")
+        self.assertIn("unparseable torrent", rows[0][2])
+
+
 class ResolverDispatchTests(unittest.TestCase):
     def test_unknown_filename_returns_none(self):
         self.assertIsNone(tv.official_checksum("totally-unknown-distro-1.0-amd64.iso"))

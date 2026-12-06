@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import glob
 import hashlib
 import json
@@ -43,6 +44,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date as _date, timedelta as _timedelta
 from pathlib import Path
 
@@ -864,11 +866,40 @@ def _default_hasher(path: Path, algo: str, name: str) -> str:
     return hash_file(path, algo)
 
 
-def payload_name(torrent_path: str) -> str | None:
+def read_torrents(paths: list[str]) -> dict[str, bytes]:
+    """Read every .torrent once, READ_WORKERS at a time. The torrent dir is on a
+    Windows drive, where each open through WSL's file share costs milliseconds, so
+    reading in parallel turns a ~1s serial pass into a fraction of that. A file
+    that can't be read is left out; the per-torrent code reads it again itself and
+    reports the error exactly as before."""
+    def read(p: str):
+        try:
+            return p, Path(p).read_bytes()
+        except OSError:
+            return p, None
+    with ThreadPoolExecutor(max_workers=tpa.READ_WORKERS) as pool:
+        return {p: data for p, data in pool.map(read, paths) if data is not None}
+
+
+@functools.lru_cache(maxsize=1024)
+def _decode_cached(data: bytes):
+    return tpa.bdecode(data)
+
+
+def _decode_torrent(torrent_path: str, data: bytes | None):
+    """bdecode a .torrent. Bytes from read_torrents are decoded once and reused by
+    the filter, the % pre-pass and verify_torrent; callers only read the result."""
+    if data is None:
+        return tpa.bdecode(Path(torrent_path).read_bytes())
+    return _decode_cached(data)
+
+
+def payload_name(torrent_path: str, data: bytes | None = None) -> str | None:
     """Cheap peek at a torrent's payload name (no hashing) — used to apply the
-    name filter before deciding whether to hash anything."""
+    name filter before deciding whether to hash anything. `data`: the file's
+    bytes if already read (read_torrents), else it's read here."""
     try:
-        meta, _ = tpa.bdecode(Path(torrent_path).read_bytes())
+        meta, _ = _decode_torrent(torrent_path, data)
     except (ValueError, OSError, IndexError, KeyError, TypeError):
         return None
     info = meta.get(b"info") if isinstance(meta, dict) else None
@@ -966,13 +997,14 @@ def _resolves_outside(path: Path, root: Path) -> str | None:
     return None
 
 
-def verify_torrent(torrent_path: str, hasher=_default_hasher):
+def verify_torrent(torrent_path: str, hasher=_default_hasher, data: bytes | None = None):
     """Return a list of (name, status, detail) rows for a torrent — usually one, but
     a multi-file torrent can bundle several images, so each present-on-disk image is
     verified. Hashes a file only on the OK/MISMATCH path. `hasher(path, algo, name)`
-    is injectable so the CLI can show a spinner while it runs."""
+    is injectable so the CLI can show a spinner while it runs. `data`: the .torrent's
+    bytes if already read (read_torrents)."""
     try:
-        meta, _ = tpa.bdecode(Path(torrent_path).read_bytes())
+        meta, _ = _decode_torrent(torrent_path, data)
     except (ValueError, OSError, IndexError, KeyError, TypeError) as e:
         return [(Path(torrent_path).name, "UNSAFE", f"unparseable torrent: {e}")]
     info = meta.get(b"info") if isinstance(meta, dict) else None
@@ -1107,37 +1139,45 @@ def _styles(use_color: bool) -> dict:
     return raw if use_color else dict.fromkeys(raw, "")
 
 
-def planned_hash_bytes(selected: list[str]) -> int:
+def _planned_bytes_one(t: str, data: bytes | None) -> int:
+    """planned_hash_bytes for a single torrent."""
+    try:
+        meta, _ = _decode_torrent(t, data)
+    except (ValueError, OSError, IndexError, KeyError, TypeError):
+        return 0
+    info = meta.get(b"info") if isinstance(meta, dict) else None
+    if not isinstance(info, dict) or not isinstance(info.get(b"name"), bytes):
+        return 0
+    name = info[b"name"].decode("utf-8", "replace")
+    # Mirror verify_torrent's refusals exactly so the denominator counts only what
+    # will actually be hashed: unsafe name, unsafe file path (`is not None` — an
+    # empty "" segment is falsy but still unsafe), and symlink/realpath escape.
+    if tpa.is_unsafe_name(name) or (b"files" in info and tpa.unsafe_files_path(info.get(b"files")) is not None):
+        return 0
+    base = Path(t).parent
+    total = 0
+    for _img, path, length in _image_targets(info, name, base):
+        try:
+            if (path.is_symlink() or not path.exists() or not path.is_file()
+                    or _resolves_outside(path, base) is not None):
+                continue
+            if path.stat().st_size == length:
+                total += length
+        except OSError:
+            pass
+    return total
+
+
+def planned_hash_bytes(selected: list[str], cache: dict[str, bytes] | None = None) -> int:
     """Sum the sizes of payload images that are present-and-complete on disk across
     the selected torrents — i.e. the bytes the sweep will actually hash. Used as the
     denominator for the overall percentage. Cheap (metadata parse + stat, no hashing);
-    skips unsafe/unparseable torrents the same way verify_torrent will."""
-    total = 0
-    for t in selected:
-        try:
-            meta, _ = tpa.bdecode(Path(t).read_bytes())
-        except (ValueError, OSError, IndexError, KeyError, TypeError):
-            continue
-        info = meta.get(b"info") if isinstance(meta, dict) else None
-        if not isinstance(info, dict) or not isinstance(info.get(b"name"), bytes):
-            continue
-        name = info[b"name"].decode("utf-8", "replace")
-        # Mirror verify_torrent's refusals exactly so the denominator counts only what
-        # will actually be hashed: unsafe name, unsafe file path (`is not None` — an
-        # empty "" segment is falsy but still unsafe), and symlink/realpath escape.
-        if tpa.is_unsafe_name(name) or (b"files" in info and tpa.unsafe_files_path(info.get(b"files")) is not None):
-            continue
-        base = Path(t).parent
-        for _img, path, length in _image_targets(info, name, base):
-            try:
-                if (path.is_symlink() or not path.exists() or not path.is_file()
-                        or _resolves_outside(path, base) is not None):
-                    continue
-                if path.stat().st_size == length:
-                    total += length
-            except OSError:
-                pass
-    return total
+    skips unsafe/unparseable torrents the same way verify_torrent will. The stats go
+    through WSL's file share too, so torrents are checked READ_WORKERS at a time.
+    `cache`: .torrent bytes already read (read_torrents)."""
+    cache = cache or {}
+    with ThreadPoolExecutor(max_workers=tpa.READ_WORKERS) as pool:
+        return sum(pool.map(lambda t: _planned_bytes_one(t, cache.get(t)), selected))
 
 
 def _format_eta(seconds: float) -> str:
@@ -1316,9 +1356,10 @@ def main() -> int:
 
     # Filter by payload name first (cheap parse) so we never hash a file we won't show.
     torrents = sorted(glob.glob(os.path.join(args.torrent_dir, "*.torrent")))
+    cache = read_torrents(torrents)  # each .torrent is read once, in parallel
     selected = [
         t for t in torrents
-        if matches_any_filter(payload_name(t) or os.path.basename(t), args.filters)
+        if matches_any_filter(payload_name(t, cache.get(t)) or os.path.basename(t), args.filters)
     ]
 
     total = len(selected)
@@ -1326,7 +1367,7 @@ def main() -> int:
     # The spinner/% only make sense in the interactive human report; --yaml and piped
     # output skip them (and the % pre-pass stat scan).
     show_spinner = sys.stdout.isatty() and not yaml_mode
-    total_bytes = planned_hash_bytes(selected) if show_spinner else 0
+    total_bytes = planned_hash_bytes(selected, cache) if show_spinner else 0
     progress = {"i": 0, "n": total, "done": 0, "cur": 0, "bytes": total_bytes}
     hasher = make_spinner_hasher(st, progress) if not yaml_mode else _default_hasher
     width = len(str(total))  # zero-pad x so the counter column stays aligned
@@ -1338,7 +1379,7 @@ def main() -> int:
     all_rows = []
     for i, t in enumerate(selected, 1):
         progress["i"] = i
-        for name, status, detail in verify_torrent(t, hasher=hasher):
+        for name, status, detail in verify_torrent(t, hasher=hasher, data=cache.get(t)):
             counts[status] = counts.get(status, 0) + 1
             all_rows.append((name, status, detail))
             if yaml_mode or (status == "SKIP" and not args.show_skips):
