@@ -8,13 +8,32 @@ with real temp .torrent + payload files and official_checksum stubbed.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import torrent_verify as tv
+
+# Never let a test start the real powershell.exe: hash in-process by default, and
+# point POWERSHELL at a path that can't exist in case something (main() resets
+# HASH_BACKEND from --hasher) turns "auto" back on. The Windows-hasher tests mock
+# subprocess.Popen.
+_REAL_HASH_BACKEND = tv.HASH_BACKEND
+_REAL_POWERSHELL = tv.POWERSHELL
+
+
+def setUpModule() -> None:
+    tv.HASH_BACKEND = "linux"
+    tv.POWERSHELL = "/nonexistent/torrent-verify-test/powershell.exe"
+
+
+def tearDownModule() -> None:
+    tv.HASH_BACKEND = _REAL_HASH_BACKEND
+    tv.POWERSHELL = _REAL_POWERSHELL
 
 
 def bencode(obj) -> bytes:
@@ -54,6 +73,162 @@ class FileHashTests(unittest.TestCase):
             p.write_bytes(content)
             self.assertEqual(tv.file_hash(p, "sha256"), hashlib.sha256(content).hexdigest())
             self.assertEqual(tv.file_hash(p, "sha1"), hashlib.sha1(content).hexdigest())
+
+    def test_progress_reports_running_total(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "f.bin"
+            p.write_bytes(b"a" * (1024 * 1024 + 5))
+            seen = []
+            tv.file_hash(p, "sha256", seen.append)
+            self.assertEqual(seen, [1024 * 1024, 1024 * 1024 + 5])
+
+
+MOUNTS = (
+    "none / ext4 rw,relatime 0 0\n"
+    "drivers /usr/lib/wsl/drivers 9p ro,aname=drivers;fmask=222 0 0\n"
+    "C:\\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\;uid=1000;symlinkroot=/mnt/ 0 0\n"
+    "D:\\134 /mnt/d 9p rw,noatime,aname=drvfs;path=D:\\;uid=1000;symlinkroot=/mnt/ 0 0\n"
+    "E:\\134 /mnt/my\\040drive 9p rw,aname=drvfs;path=E:\\ 0 0\n"
+)
+
+
+class FakePopen:
+    """Stands in for subprocess.Popen(powershell.exe ...): canned stdout lines."""
+    def __init__(self, lines, rc=0, stderr=""):
+        self._lines, self._rc, self._stderr = lines, rc, stderr
+        self.args = self.kwargs = None
+
+    def __call__(self, args, **kwargs):
+        self.args, self.kwargs = args, kwargs
+        self.stdout = iter(line + "\n" for line in self._lines)
+        self.stderr = mock.Mock(read=mock.Mock(return_value=self._stderr))
+        return self
+
+    def wait(self):
+        return self._rc
+
+    def poll(self):
+        return self._rc
+
+
+class WindowsHasherTests(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.mounts = Path(d.name) / "mounts"
+        self.mounts.write_text(MOUNTS)
+        self.sha = hashlib.sha256(b"x").hexdigest()
+
+    def test_drvfs_mounts_parsed_and_unescaped(self):
+        self.assertEqual(tv.drvfs_mounts(str(self.mounts)),
+                         [("/mnt/c", "C:\\"), ("/mnt/d", "D:\\"), ("/mnt/my drive", "E:\\")])
+
+    def test_windows_path_for(self):
+        m = str(self.mounts)
+        with mock.patch("os.path.realpath", side_effect=lambda p: str(p)):
+            self.assertEqual(tv.windows_path_for("/mnt/d/Downloads/Torrents/a b.iso", m),
+                             "D:\\Downloads\\Torrents\\a b.iso")
+            self.assertEqual(tv.windows_path_for("/mnt/my drive/x.iso", m), "E:\\x.iso")
+            self.assertIsNone(tv.windows_path_for("/mnt/dd/x.iso", m))   # prefix, not a mount
+            self.assertIsNone(tv.windows_path_for("/home/u/x.iso", m))
+
+    def _hash(self, fake, algo="sha256", progress=None):
+        with mock.patch("os.path.realpath", side_effect=lambda p: str(p)), \
+                mock.patch("subprocess.Popen", fake):
+            return tv.windows_file_hash("/mnt/d/T/it's $(x).iso", algo, progress,
+                                        mounts_file=str(self.mounts))
+
+    def test_digest_progress_and_no_path_in_command(self):
+        fake = FakePopen(["P 33554432", "P 67108864", "H " + self.sha])
+        seen = []
+        self.assertEqual(self._hash(fake, progress=seen.append), self.sha)
+        self.assertEqual(seen, [33554432, 67108864])
+        self.assertEqual(fake.args[0], tv.POWERSHELL)   # the module-level setting, read per call
+        self.assertIn("-EncodedCommand", fake.args)
+        self.assertNotIn("it's", " ".join(fake.args))   # path travels in the environment
+        env = fake.kwargs["env"]
+        self.assertEqual(env["TV_HASH_PATH"], "D:\\T\\it's $(x).iso")
+        self.assertEqual(env["TV_HASH_ALGO"], "SHA256")
+        self.assertIn("TV_HASH_PATH", env["WSLENV"].split(":"))
+
+    def test_existing_wslenv_is_kept(self):
+        fake = FakePopen(["H " + self.sha])
+        with mock.patch.dict("os.environ", {"WSLENV": "FOO/p"}):
+            self._hash(fake)
+        self.assertTrue(fake.kwargs["env"]["WSLENV"].startswith("FOO/p:"))
+
+    def test_script_round_trips_through_encoding(self):
+        import base64
+        decoded = base64.b64decode(tv._PS_HASH_ENCODED).decode("utf-16-le")
+        self.assertEqual(decoded, tv._PS_HASH_SCRIPT)
+        self.assertIn("$env:TV_HASH_PATH", decoded)
+
+    def test_powershell_error_line_becomes_unavailable(self):
+        fake = FakePopen(["E Could not find file 'D:\\T\\x.iso'."], rc=1, stderr="#< CLIXML\n<Objs/>")
+        with self.assertRaisesRegex(tv.WindowsHashUnavailable, "Could not find file"):
+            self._hash(fake)
+
+    def test_bad_or_missing_digest_is_unavailable(self):
+        for lines, rc in ((["H xyz"], 0), ([], 0), (["H " + self.sha], 1), (["H " + self.sha[:-2]], 0)):
+            with self.subTest(lines=lines, rc=rc), self.assertRaises(tv.WindowsHashUnavailable):
+                self._hash(FakePopen(lines, rc=rc))
+
+    def test_missing_powershell_is_unavailable(self):
+        with self.assertRaisesRegex(tv.WindowsHashUnavailable, "can't run"):
+            self._hash(mock.Mock(side_effect=FileNotFoundError(2, "No such file or directory")))
+
+    def test_unsupported_algo_and_non_windows_path(self):
+        with self.assertRaisesRegex(tv.WindowsHashUnavailable, "isn't supported"):
+            self._hash(FakePopen([]), algo="blake2b")
+        with mock.patch("os.path.realpath", side_effect=lambda p: str(p)), \
+                self.assertRaisesRegex(tv.WindowsHashUnavailable, "not on a Windows drive"):
+            tv.windows_file_hash("/home/u/x.iso", "sha256", mounts_file=str(self.mounts))
+
+    def test_hash_file_falls_back_once_with_note_and_reset_progress(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "f.iso"
+            p.write_bytes(b"payload")
+            seen = []
+            fail = mock.Mock(side_effect=tv.WindowsHashUnavailable("boom"))
+            err = io.StringIO()
+            with mock.patch.object(tv, "HASH_BACKEND", "auto"), \
+                    mock.patch.object(tv, "_fallback_noted", False), \
+                    mock.patch.object(tv, "windows_path_for", return_value="D:\\f.iso"), \
+                    mock.patch.object(tv, "windows_file_hash", fail), \
+                    contextlib.redirect_stderr(err):
+                first = tv.hash_file(p, "sha256", seen.append)
+                second = tv.hash_file(p, "sha256")
+            want = hashlib.sha256(b"payload").hexdigest()
+            self.assertEqual((first, second), (want, want))
+            self.assertEqual(err.getvalue().count("Windows hashing unavailable (boom)"), 1)
+            self.assertEqual(seen, [0, len(b"payload")])
+
+    def test_hash_file_uses_windows_for_windows_paths_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "f.iso"
+            p.write_bytes(b"payload")
+            win = mock.Mock(return_value="windows-digest")
+            with mock.patch.object(tv, "HASH_BACKEND", "auto"), \
+                    mock.patch.object(tv, "windows_file_hash", win):
+                with mock.patch.object(tv, "windows_path_for", return_value="D:\\f.iso"):
+                    self.assertEqual(tv.hash_file(p, "sha256"), "windows-digest")
+                with mock.patch.object(tv, "windows_path_for", return_value=None):
+                    self.assertEqual(tv.hash_file(p, "sha256"), hashlib.sha256(b"payload").hexdigest())
+            self.assertEqual(win.call_count, 1)
+
+    def test_linux_backend_never_calls_windows(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "f.iso"
+            p.write_bytes(b"payload")
+            win = mock.Mock()
+            with mock.patch.object(tv, "HASH_BACKEND", "linux"), \
+                    mock.patch.object(tv, "windows_path_for", return_value="D:\\f.iso"), \
+                    mock.patch.object(tv, "windows_file_hash", win):
+                tv.hash_file(p, "sha256")
+            win.assert_not_called()
+
+    def test_tests_never_reach_real_powershell(self):
+        self.assertTrue(tv.POWERSHELL.startswith("/nonexistent/"))
 
 
 class ResolverDispatchTests(unittest.TestCase):

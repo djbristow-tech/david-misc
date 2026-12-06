@@ -30,12 +30,14 @@ actually check. Use name substrings to target one or more payloads
 from __future__ import annotations
 
 import argparse
+import base64
 import glob
 import hashlib
 import json
 import os
 import shutil
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -64,12 +66,165 @@ def http_get(url: str, *, ua: bool = False, timeout: int = HTTP_TIMEOUT) -> str:
         return resp.read().decode("utf-8", "replace")
 
 
-def file_hash(path: Path, algo: str) -> str:
+def file_hash(path: Path, algo: str, on_progress=None) -> str:
+    """Hash in-process. `on_progress(bytes_done)`, if given, gets the running total."""
     h = hashlib.new(algo)
+    done = 0
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
+            done += len(chunk)
+            if on_progress:
+                on_progress(done)
     return h.hexdigest()
+
+
+# --- hashing on Windows drives ----------------------------------------------
+# WSL2 reaches Windows drives (/mnt/c, /mnt/d) through a 9P file share that caps
+# reads at ~80 MB/s here, cached or not. Letting Windows hash the file itself and
+# send back only the digest was ~4.5x faster on uncached 3 GiB ISOs (2026-12-05:
+# 8.0s vs 36.0s, identical digests). So files on a drvfs mount are hashed by
+# powershell.exe; anything else, or any failure there, uses file_hash above.
+HASH_BACKEND = "auto"            # "auto" (Windows drives -> PowerShell) | "linux"; --hasher
+POWERSHELL = "powershell.exe"    # Windows PowerShell 5.1: always installed, starts in ~0.4s
+WINDOWS_PROGRESS_STEP = 32 * 1024 * 1024
+_WINDOWS_ALGOS = {"md5": "MD5", "sha1": "SHA1", "sha256": "SHA256", "sha384": "SHA384", "sha512": "SHA512"}
+
+# Same .NET hashing Get-FileHash uses, but in a loop that reports progress ("P
+# <bytes>") so the progress bar keeps moving, then "H <hex>" (or "E <message>" on
+# error: PowerShell's own stderr arrives as unreadable CLIXML when redirected). The path and algorithm
+# arrive in environment variables (forwarded by WSLENV), so no filename is ever
+# spliced into PowerShell source. FileShare ReadWrite: qBittorrent may hold the file open.
+_PS_HASH_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+trap { [Console]::Out.WriteLine('E ' + $_.Exception.Message); exit 1 }
+$h = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::new($env:TV_HASH_ALGO))
+$f = [IO.File]::Open($env:TV_HASH_PATH, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+try {
+    $buf = New-Object byte[] (4MB)
+    $step = [long]$env:TV_HASH_STEP
+    $total = [long]0
+    $next = $step
+    while (($n = $f.Read($buf, 0, $buf.Length)) -gt 0) {
+        $h.AppendData($buf, 0, $n)
+        $total += $n
+        if ($total -ge $next) { [Console]::Out.WriteLine("P $total"); [Console]::Out.Flush(); $next += $step }
+    }
+} finally { $f.Dispose() }
+[Console]::Out.WriteLine('H ' + [BitConverter]::ToString($h.GetHashAndReset()).Replace('-', '').ToLower())
+"""
+_PS_HASH_ENCODED = base64.b64encode(_PS_HASH_SCRIPT.encode("utf-16-le")).decode("ascii")
+
+
+class WindowsHashUnavailable(Exception):
+    """PowerShell hashing couldn't produce a digest; the caller falls back to Linux."""
+
+
+def _unescape_mount(field: str) -> str:
+    """/proc/mounts writes space, tab, newline and backslash as octal escapes."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def drvfs_mounts(mounts_file: str = "/proc/mounts") -> list[tuple[str, str]]:
+    """(mount point, Windows root like 'D:\\') for each Windows drive WSL has mounted."""
+    out = []
+    try:
+        with open(mounts_file, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        opts = re.split(r"[,;]", parts[3])
+        if "aname=drvfs" not in opts:
+            continue
+        root = next((o[len("path="):] for o in opts if o.startswith("path=")), "")
+        if root:
+            out.append((_unescape_mount(parts[1]), _unescape_mount(root)))
+    return out
+
+
+def windows_path_for(path, mounts_file: str = "/proc/mounts") -> str | None:
+    """The Windows path of `path` if it lives on a Windows drive, else None."""
+    real = os.path.realpath(path)
+    for mount, root in sorted(drvfs_mounts(mounts_file), key=lambda m: len(m[0]), reverse=True):
+        if real == mount or real.startswith(mount.rstrip("/") + "/"):
+            rel = real[len(mount.rstrip("/")):].lstrip("/")
+            return root.rstrip("\\") + "\\" + rel.replace("/", "\\")
+    return None
+
+
+def windows_file_hash(path, algo: str, on_progress=None, *, mounts_file: str = "/proc/mounts",
+                      powershell: str | None = None) -> str:
+    """Hash `path` with PowerShell on the Windows side. Raises WindowsHashUnavailable
+    on anything short of a well-formed digest, so the caller can fall back."""
+    powershell = powershell or POWERSHELL
+    win_algo = _WINDOWS_ALGOS.get(algo.lower())
+    if win_algo is None:
+        raise WindowsHashUnavailable(f"{algo} isn't supported by the PowerShell hasher")
+    win_path = windows_path_for(path, mounts_file)
+    if win_path is None:
+        raise WindowsHashUnavailable("not on a Windows drive")
+    names = "TV_HASH_PATH:TV_HASH_ALGO:TV_HASH_STEP"
+    env = dict(os.environ, TV_HASH_PATH=win_path, TV_HASH_ALGO=win_algo,
+               TV_HASH_STEP=str(WINDOWS_PROGRESS_STEP),
+               WSLENV=":".join(x for x in (os.environ.get("WSLENV", ""), names) if x))
+    try:
+        proc = subprocess.Popen(
+            [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", _PS_HASH_ENCODED],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, cwd=os.path.dirname(os.path.realpath(path)), text=True,
+            encoding="utf-8", errors="replace",
+        )
+    except OSError as e:
+        raise WindowsHashUnavailable(f"can't run {powershell}: {e.strerror or e}") from None
+    digest = None
+    ps_error = ""
+    try:
+        for line in proc.stdout:
+            kind, _, value = line.strip().partition(" ")
+            if kind == "P" and value.isdigit() and on_progress:
+                on_progress(int(value))
+            elif kind == "H":
+                digest = value
+            elif kind == "E":
+                ps_error = value
+        err = proc.stderr.read()
+        rc = proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    want = hashlib.new(algo).digest_size * 2
+    if rc != 0 or digest is None or not re.fullmatch(rf"[0-9a-f]{{{want}}}", digest):
+        detail = ps_error or next((ln.strip() for ln in err.splitlines()
+                                   if ln.strip() and not ln.startswith("#< CLIXML")), "") or f"exit {rc}, no digest"
+        raise WindowsHashUnavailable(detail[:200])
+    return digest
+
+
+_fallback_noted = False
+
+
+def hash_file(path, algo: str, on_progress=None) -> str:
+    """Hash with PowerShell when the file is on a Windows drive (and HASH_BACKEND
+    allows), else in-process. A PowerShell failure is noted once and falls back:
+    it never turns into a MISMATCH by itself."""
+    global _fallback_noted
+    if HASH_BACKEND != "linux" and windows_path_for(path) is not None:
+        try:
+            return windows_file_hash(path, algo, on_progress)
+        except WindowsHashUnavailable as e:
+            if not _fallback_noted:
+                _fallback_noted = True
+                lead = "\r\033[2K" if sys.stdout.isatty() else ""
+                print(f"{lead}note: Windows hashing unavailable ({e}); hashing through WSL instead",
+                      file=sys.stderr)
+            if on_progress:
+                on_progress(0)
+    return file_hash(path, algo, on_progress)
 
 
 # --- per-distro resolvers -------------------------------------------------
@@ -706,7 +861,7 @@ def official_checksum(name: str):
 
 
 def _default_hasher(path: Path, algo: str, name: str) -> str:
-    return file_hash(path, algo)
+    return hash_file(path, algo)
 
 
 def payload_name(torrent_path: str) -> str | None:
@@ -1017,7 +1172,7 @@ def make_spinner_hasher(st: dict, progress: dict):
     Nothing is shown until a rate can be estimated, same as wget itself."""
     def hasher(path: Path, algo: str, name: str) -> str:
         if not sys.stdout.isatty():
-            return file_hash(path, algo)
+            return hash_file(path, algo)
         out: dict = {}
         progress["cur"] = 0
         progress["file_bytes"] = path.stat().st_size
@@ -1026,12 +1181,7 @@ def make_spinner_hasher(st: dict, progress: dict):
 
         def work():
             try:
-                h = hashlib.new(algo)
-                with open(path, "rb") as f:
-                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                        h.update(chunk)
-                        progress["cur"] += len(chunk)
-                out["h"] = h.hexdigest()
+                out["h"] = hash_file(path, algo, on_progress=lambda n: progress.__setitem__("cur", n))
             except BaseException as e:
                 out["e"] = e
 
@@ -1142,11 +1292,19 @@ def main() -> int:
     parser.add_argument("--fail-on-nosrc", action="store_true",
                         help="Exit non-zero if any checksum source was unreachable (NOSRC). For stable "
                              "CI only — NOSRC is often transient, so it stays advisory by default.")
+    parser.add_argument("--hasher", choices=("auto", "linux"), default="auto",
+                        help="auto (default): files on a Windows drive are hashed by PowerShell on "
+                             "the Windows side (~4.5x faster than reading them through WSL), others "
+                             "in-process; falls back with a note if PowerShell fails. linux: always "
+                             "hash in-process.")
     parser.add_argument("--self-test", action="store_true", help="Run the local unittest suite and exit.")
     args = parser.parse_args()
 
     if args.self_test:
         return run_self_test()
+
+    global HASH_BACKEND
+    HASH_BACKEND = args.hasher
 
     if not os.path.isdir(args.torrent_dir):
         print(f"ERROR: torrent dir not found: {args.torrent_dir}", file=sys.stderr)
