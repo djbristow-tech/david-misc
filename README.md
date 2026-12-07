@@ -872,7 +872,7 @@ Programs I wrote myself years ago in Python 2, mostly with pygame, now ported to
 | File | What it is | Ported |
 |---|---|---|
 | `maze2.py` | Graphical maze: randomized depth-first search drawing straight colored runs (draws the corridors, not the walls) | yes |
-| `maze3.py` | The same generator drawn as a classic maze with thin walls: starts from a full grid and knocks walls out as it carves; entrance top-left, exit bottom-right | new in Python 3 |
+| `maze3.py` | The same generator drawn as a classic maze with thin white walls: starts from a full grid and knocks walls out as it carves, filling each straight run with its own random color like `maze2.py`. Carves 60 runs a second (`runs_per_second`), about 15 seconds a maze; entrance top-left, exit bottom-right | new in Python 3 |
 | `circle3.py` | Diffusion-limited aggregation: one walker at a time, launched from a circle that grows in four steps (25% to 100% of the radius). Plain Python, no speedups: a full run takes over 10 minutes. `dla_circle.py` is the fast version | yes |
 | `fractal.py` | An early DLA: walkers start on a circle and stick to the cluster growing from the center | yes |
 | `simple_fractal.py` | An earlier, simpler DLA: walkers start at a random window edge | yes |

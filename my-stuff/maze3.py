@@ -7,6 +7,8 @@
 # and each straight run the generator carves knocks out the walls along it.
 # The algorithm is maze2.py's: random start, branch points on a stack, straight
 # runs of random length, and at a dead end jump to a random branch point.
+# As in maze2.py, each run gets its own random colour: it fills the cells it
+# carves and the gaps it knocks through, and the walls stay white.
 
 import sys, pygame
 import random
@@ -15,6 +17,7 @@ pygame.init()
 
 cell = 16                 # pixels per cell, wall line included
 linelen = 32              # longest straight run tried, as in maze2.py
+runs_per_second = 60      # carving speed: one run per frame, ~15 s a maze (0 = no limit)
 true_maxx = 1024
 true_maxy = 768
 wall_color = (255, 255, 255)
@@ -32,16 +35,27 @@ def is_open(visited, x, y):
     return 0 <= x < maxx and 0 <= y < maxy and not visited[y][x]
 
 
-def knock_down(surface, x, y, ox, oy):
+def knock_down(surface, x, y, ox, oy, color=black):
     """Erase the wall between cell (x, y) and its neighbour at (x+ox, y+oy),
-    leaving the corner posts. Returns the rectangle that changed."""
+    painting the gap in color and leaving the corner posts. Returns the
+    rectangle that changed."""
     if ox:                                # a vertical wall
         wx = left + (x + max(ox, 0)) * cell
         y0 = top + y * cell
-        return pygame.draw.line(surface, black, (wx, y0 + 1), (wx, y0 + cell - 1))
+        return pygame.draw.line(surface, color, (wx, y0 + 1), (wx, y0 + cell - 1))
     wy = top + (y + max(oy, 0)) * cell    # a horizontal wall
     x0 = left + x * cell
-    return pygame.draw.line(surface, black, (x0 + 1, wy), (x0 + cell - 1, wy))
+    return pygame.draw.line(surface, color, (x0 + 1, wy), (x0 + cell - 1, wy))
+
+
+def fill_cell(surface, x, y, color):
+    """Paint the inside of cell (x, y), leaving its walls. Returns the rectangle."""
+    return surface.fill(color, (left + x*cell + 1, top + y*cell + 1, cell - 1, cell - 1))
+
+
+def random_color():
+    # maze2.py's colours: each channel 50-255, so no run is too dark to see
+    return (random.randint(50, 255), random.randint(50, 255), random.randint(50, 255))
 
 
 def draw_full_grid(surface):
@@ -58,6 +72,7 @@ def draw_full_grid(surface):
 
 
 surf = pygame.display.set_mode((true_maxx, true_maxy))
+clock = pygame.time.Clock()
 
 while True:
 
@@ -68,6 +83,7 @@ while True:
     location_stack = []
     x, y = random.randint(0, maxx-1), random.randint(0, maxy-1)
     visited[y][x] = True
+    pygame.display.update(fill_cell(surf, x, y, random_color()))
 
     while True:
         for event in pygame.event.get():
@@ -96,13 +112,17 @@ while True:
             room += 1
 
         newlen = random.randint(1, room)
+        color = random_color()
         rects = []
         for _ in range(newlen):
-            rects.append(knock_down(surf, x, y, ox, oy))
+            rects.append(knock_down(surf, x, y, ox, oy, color))
             x, y = x + ox, y + oy
             visited[y][x] = True
+            rects.append(fill_cell(surf, x, y, color))
 
         pygame.display.update(rects)
+        if runs_per_second:
+            clock.tick(runs_per_second)
 
     while True:
         event = pygame.event.wait()
