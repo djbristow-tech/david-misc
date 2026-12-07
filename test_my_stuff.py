@@ -94,6 +94,13 @@ class PortedPygameProgramsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("REACHED-KEY-WAIT", result.stdout)
 
+    def test_bounce6_plays(self):
+        # Headless, the mouse never moves, so the ball soon gets past the paddle
+        result = run_headless("bounce6.py", seconds=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue("you lose." in result.stdout or "RAN-WITHOUT-ERROR" in result.stdout,
+                        result.stdout)
+
 
 class PortedTextProgramsTests(unittest.TestCase):
     def run_script(self, script):

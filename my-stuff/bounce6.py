@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 import sys, pygame
 import math
@@ -54,7 +54,7 @@ pygame.draw.rect(surf, draw_color, (0, maxy-wall_width, maxx, wall_width))
 # draw the paddle first time, so the paddle shows before you move it
 px, py = pygame.mouse.get_pos()
 
-py -= paddle_length/2
+py -= paddle_length//2
 if py < wall_width:
     py = wall_width
 elif py > maxy - (paddle_length+wall_width):
@@ -89,7 +89,7 @@ for speed in speed_list:
         px, py = pygame.mouse.get_pos()
 
         # fix it to keep it between the walls
-        py -= paddle_length/2
+        py -= paddle_length//2
         if py < wall_width:
             py = wall_width
         elif py > maxy - (paddle_length+wall_width):
@@ -122,7 +122,7 @@ for speed in speed_list:
                 xveloc = -xveloc
             else:
                 # no, you lose.
-                print "you lose."
+                print("you lose.")
                 sys.exit()
         # Is it on the right edge of the screen?
         elif x > maxx - (ball_width+wall_width):
