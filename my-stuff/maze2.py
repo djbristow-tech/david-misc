@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 import sys, pygame
 import random
@@ -12,8 +12,8 @@ black = (0, 0, 0, 255)
 
 true_maxx = 1024
 true_maxy = 768
-maxx = true_maxx/stride
-maxy = true_maxy/stride
+maxx = true_maxx//stride
+maxy = true_maxy//stride
 
 dirs = range(4)
 offsets = ((-1, 0), (1, 0), (0, -1), (0, 1))

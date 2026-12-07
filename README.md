@@ -35,7 +35,7 @@ So 3.12 static is the fastest for the torrent tools, and 3.14 static is a few pe
 
 Install the third-party packages with `pip install -r requirements.txt`. It lists only the packages the scripts import directly (requests, pygame, numpy, PyOpenGL, numba, windows-curses on Windows) and leaves their own dependencies to pip. The torrent tools need only `requests`; the rest is for the graphics scripts.
 
-Run test modules by name, e.g. `python -m unittest test_torrent_freshness test_torrent_verify test_pipes`. A bare `python -m unittest` would also pick up `test_pygame.py`, a pygame window test that opens a window and waits for you to close it.
+Run test modules by name, e.g. `python -m unittest test_torrent_freshness test_torrent_verify test_pipes test_my_stuff`. A bare `python -m unittest` would also pick up `test_pygame.py`, a pygame window test that opens a window and waits for you to close it.
 
 ## Torrent tools
 
@@ -867,11 +867,11 @@ The working copy lives in `~/bin/update.sh`; this repo keeps a copy of it.
 
 ## My own early programs (`my-stuff/`)
 
-Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged and being ported to Python 3 one at a time. Each port is its own commit, so `git log -p my-stuff/` shows exactly what changed from the original. Until a file is ported it won't run on Python 3, so `my-stuff/` is excluded from `ruff check .`. Lint a ported file by naming it: `ruff check my-stuff/<file>.py`.
+Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged and being ported to Python 3 one at a time. Each port is its own commit, so `git log -p my-stuff/` shows exactly what changed from the original. Until a file is ported it won't run on Python 3, so `my-stuff/` is excluded from `ruff check .`. Lint a ported file by naming it: `ruff check my-stuff/<file>.py`. `test_my_stuff.py` runs each ported pygame program headless until its picture is finished.
 
 | File | What it is | Ported |
 |---|---|---|
-| `maze2.py` | Graphical maze: randomized depth-first search drawing straight colored runs | no |
+| `maze2.py` | Graphical maze: randomized depth-first search drawing straight colored runs (draws the corridors, not the walls) | yes |
 | `circle3.py` | Diffusion-limited aggregation inside a circle that grows in four steps | no |
 | `fractal.py`, `simple_fractal.py` | pygame fractals | no |
 | `mandelbrot.py` | Mandelbrot set from an obfuscated, ASCII-art-shaped program | no |

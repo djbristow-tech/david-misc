@@ -21,6 +21,9 @@ extend-exclude = ["my-stuff"]
 #   F403/F405  `from OpenGL.GL import *` is idiomatic PyOpenGL
 "maze.py"                    = ["E701", "E702", "E741", "F403", "F405"]
 "maze_curses_save.py"        = ["E701", "E702", "E741", "F403", "F405"]
+# my-stuff/: ports keep the original compact style (`import sys, pygame`,
+# one-line `if x: y`)
+"my-stuff/*.py"              = ["E401", "E701", "E702"]
 "pipes.py"                   = ["E701", "E702", "E741", "F403", "F405"]
 "center_attractor.py"        = ["E701", "E702", "E741", "F403", "F405"]
 "center_walker_fill.py"      = ["E701", "E702", "E741", "F403", "F405"]
