@@ -879,7 +879,7 @@ Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged 
 | `mandelbrot.py` | Mandelbrot set from an obfuscated, ASCII-art-shaped program | no |
 | `lisajous.py` | A point accelerating toward the center, drawing until it keeps retracing its own path; the original of `center_attractor.py` | yes |
 | `worm2.py` | A worm up to 10,000 pixels long that crawls between random points, erasing its tail as it goes | yes |
-| `fringe.py` | A pygame line pattern | no |
+| `fringe.py` | Fans of lines from every 5th pixel of the window edge to one random point | yes |
 | `random_square.py` | A small pygame demo | no |
 | `bounce6.py` | Single-player bounce (Pong-style) game | no |
 | `convert5.py` | Converts archives between compression formats | no |

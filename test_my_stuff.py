@@ -79,6 +79,11 @@ class PortedPygameProgramsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("RAN-WITHOUT-ERROR", result.stdout)
 
+    def test_fringe_finishes(self):
+        result = run_headless("fringe.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REACHED-KEY-WAIT", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
