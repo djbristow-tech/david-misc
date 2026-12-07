@@ -883,7 +883,8 @@ Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged 
 | `random_square.py` | Fills a 900×900 window with random black and white pixels, one at a time | yes |
 | `bounce6.py` | Single-player bounce (Pong-style) game | no |
 | `convert5.py` | Converts archives between compression formats | no |
-| `shuffle2.py`, `bubb2.py` | Fisher–Yates shuffle; bubble and selection sorts | no |
+| `shuffle2.py` | Fisher–Yates shuffle of a 52-card deck | yes |
+| `bubb2.py` | Bubble and selection sorts; times a selection sort of 5,000 numbers | no |
 
 ## License
 

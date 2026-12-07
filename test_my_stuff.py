@@ -5,6 +5,7 @@ a key, which it does once its picture is finished; reaching that point without
 an exception is the test. Programs too slow to finish in a test (the DLA takes
 over 10 minutes) instead have to run for a few seconds without an exception.
 """
+import ast
 import os
 import pathlib
 import subprocess
@@ -88,6 +89,18 @@ class PortedPygameProgramsTests(unittest.TestCase):
         result = run_headless("random_square.py")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("REACHED-KEY-WAIT", result.stdout)
+
+
+class PortedTextProgramsTests(unittest.TestCase):
+    def run_script(self, script):
+        return subprocess.run([sys.executable, str(MY_STUFF / script)],
+                              capture_output=True, text=True, timeout=120)
+
+    def test_shuffle2_prints_a_full_deck(self):
+        result = self.run_script("shuffle2.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cards = ast.literal_eval(result.stdout)
+        self.assertEqual(sorted(cards), list(range(52)))
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 import random
 
 cards_in_deck = 52
-cards = range(cards_in_deck)
+cards = list(range(cards_in_deck))
 
 n = cards_in_deck - 1
 
@@ -15,4 +15,4 @@ while n > 0:
 
     n = n - 1
 
-print cards
+print(cards)
