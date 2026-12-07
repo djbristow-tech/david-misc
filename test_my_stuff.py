@@ -102,6 +102,11 @@ class PortedTextProgramsTests(unittest.TestCase):
         cards = ast.literal_eval(result.stdout)
         self.assertEqual(sorted(cards), list(range(52)))
 
+    def test_bubb2_sorts(self):
+        result = self.run_script("bubb2.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Time to sort:", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

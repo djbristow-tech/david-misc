@@ -13,11 +13,11 @@ def select(array):
       array[i], array[m] = array[m], array[i]
 
 # Fill randomness
-print "Creating Randomness"
-rand = range(5000)
+print("Creating Randomness")
+rand = list(range(5000))
 random.shuffle(rand)
 # Sort it
-print "Sorting 5000 numbers..."
-tim = time.clock()
+print("Sorting 5000 numbers...")
+tim = time.perf_counter()
 select(rand)
-print "Time to sort: "+str(time.clock()-tim)
+print("Time to sort: "+str(time.perf_counter()-tim))

@@ -884,7 +884,7 @@ Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged 
 | `bounce6.py` | Single-player bounce (Pong-style) game | no |
 | `convert5.py` | Converts archives between compression formats | no |
 | `shuffle2.py` | Fisher–Yates shuffle of a 52-card deck | yes |
-| `bubb2.py` | Bubble and selection sorts; times a selection sort of 5,000 numbers | no |
+| `bubb2.py` | Bubble and selection sorts; times a selection sort of 5,000 numbers | yes |
 
 ## License
 
