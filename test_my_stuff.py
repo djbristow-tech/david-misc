@@ -84,6 +84,11 @@ class PortedPygameProgramsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("REACHED-KEY-WAIT", result.stdout)
 
+    def test_random_square_finishes(self):
+        result = run_headless("random_square.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REACHED-KEY-WAIT", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
