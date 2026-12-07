@@ -875,7 +875,7 @@ Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged 
 | `maze3.py` | The same generator drawn as a classic maze with thin walls: starts from a full grid and knocks walls out as it carves; entrance top-left, exit bottom-right | new in Python 3 |
 | `circle3.py` | Diffusion-limited aggregation: one walker at a time, launched from a circle that grows in four steps (25% to 100% of the radius). Plain Python, no speedups: a full run takes over 10 minutes. `dla_circle.py` is the fast version | yes |
 | `fractal.py` | An early DLA: walkers start on a circle and stick to the cluster growing from the center | yes |
-| `simple_fractal.py` | pygame fractals | no |
+| `simple_fractal.py` | An earlier, simpler DLA: walkers start at a random window edge | yes |
 | `mandelbrot.py` | Mandelbrot set from an obfuscated, ASCII-art-shaped program | no |
 | `lisajous.py` | A point accelerating toward the center, drawing until it keeps retracing its own path; the original of `center_attractor.py` | yes |
 | `worm2.py` | A wandering worm | no |

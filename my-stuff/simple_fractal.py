@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 import sys, pygame
 import math
@@ -8,8 +8,8 @@ pygame.init()
 
 maxx = 256
 maxy = 256
-centx = maxx/2
-centy = maxy/2
+centx = maxx//2
+centy = maxy//2
 draw_color = (255,255,255)
 black = (0, 0, 0, 255)
 
