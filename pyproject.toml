@@ -2,6 +2,9 @@
 # System Pythons differ across machines; target the lowest maintained line.
 target-version = "py312"
 line-length = 100
+# my-stuff/ holds Python 2 originals being ported one at a time; lint a ported
+# file by naming it (ruff check my-stuff/<file>.py).
+extend-exclude = ["my-stuff"]
 
 # Uses Ruff's default lint rules (pyflakes `F` + a curated pycodestyle `E`
 # subset), which keep the maintained code (torrent_freshness.py et al.) clean

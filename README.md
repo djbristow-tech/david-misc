@@ -8,6 +8,7 @@ Personal scripts on the WSL desktop: torrent-tracking tools, graphics toys, and 
 - [Torrent tools](#torrent-tools): Freshness Checker, Freshness Stats, Ubuntu Batch Fetch, Verify, Seed Audit, Payload Audit, Sizes, Official Probe
 - [Graphics and games](#graphics-and-games): 3D Pipes Screensaver, WSL GPU Health Check, Curses Maze, Pixel Erase Demo (Permutation vs Deck-of-Cards), Center Attractor, Center Walker Fill, Older snapshots
 - [DLA Circle](#dla-circle): Python version, Preset launchers, Rust version, Benchmark commands, Performance baseline, Optimization history
+- [My own early programs](#my-own-early-programs-my-stuff): `my-stuff/`, being ported from Python 2
 
 ## Python environment
 
@@ -863,6 +864,24 @@ Each step that fails is reported and the rest still run; the summary lists the f
 ```
 
 The working copy lives in `~/bin/update.sh`; this repo keeps a copy of it.
+
+## My own early programs (`my-stuff/`)
+
+Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged and being ported to Python 3 one at a time. Each port is its own commit, so `git log -p my-stuff/` shows exactly what changed from the original. Until a file is ported it won't run on Python 3, so `my-stuff/` is excluded from `ruff check .`. Lint a ported file by naming it: `ruff check my-stuff/<file>.py`.
+
+| File | What it is | Ported |
+|---|---|---|
+| `maze2.py` | Graphical maze: randomized depth-first search drawing straight colored runs | no |
+| `circle3.py` | Diffusion-limited aggregation inside a circle that grows in four steps | no |
+| `fractal.py`, `simple_fractal.py` | pygame fractals | no |
+| `mandelbrot.py` | Mandelbrot set from an obfuscated, ASCII-art-shaped program | no |
+| `lisajous.py` | Lissajous curves | no |
+| `worm2.py` | A wandering worm | no |
+| `fringe.py` | A pygame line pattern | no |
+| `random_square.py` | A small pygame demo | no |
+| `bounce6.py` | Single-player bounce (Pong-style) game | no |
+| `convert5.py` | Converts archives between compression formats | no |
+| `shuffle2.py`, `bubb2.py` | Fisher–Yates shuffle; bubble and selection sorts | no |
 
 ## License
 
