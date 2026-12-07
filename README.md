@@ -11,7 +11,26 @@ Personal scripts on the WSL desktop: torrent-tracking tools, graphics toys, and 
 
 ## Python environment
 
-Currently pinned to **3.12.16** via `.python-version` → pyenv-virtualenv `xxx-py31216-pgo`, a PGO+LTO build (`--enable-optimizations --with-lto`, system gcc 15, full RELRO). On Ubuntu 26.04 (2026-12-04) 3.12 PGO+LTO beat every 3.14/3.15 build on an offline replay of the torrent freshness checker: ~5–9% ahead of 3.15.2 PGO+LTO built with gcc 16.2, clang 21 or clang 22 (tail-call interpreter) and of Ubuntu's own 3.14.4; PGO+LTO itself is worth ~12–15% over a plain build.
+Currently pinned to **3.12.16** via `.python-version` → pyenv-virtualenv `xxx-py31216-pgo-static`, a static PGO+LTO build (system gcc 15, full RELRO, Homebrew stripped from the environment):
+
+```bash
+CC=/usr/bin/gcc-15 AR=/usr/bin/gcc-ar-15 RANLIB=/usr/bin/gcc-ranlib-15 LDFLAGS="-Wl,-z,relro,-z,now" \
+  PYTHON_CONFIGURE_OPTS="--disable-shared --enable-optimizations --with-lto" \
+  pyenv install 3.12.16:3.12.16-pgo-static
+```
+
+`--disable-shared` matters: pyenv builds a shared `libpython` unless told otherwise, and calls through a shared library cost speed. Ubuntu's own `/usr/bin/python3` is static for the same reason. Benchmarks on Ubuntu 26.04 (2026-12-07), negative is faster than the previous shared 3.12.16 PGO+LTO build:
+
+| Python | Freshness replay | CPU-heavy pure Python |
+|---|---:|---:|
+| 3.12.16 static (pin) | −5% to −6% | −9% to −17% |
+| 3.14.10 static | about even | −12% to −23% |
+| 3.14.4 static | about even | −13% to −20% |
+| Ubuntu 3.14.4 | +3% to +4% | −15% to −28% |
+
+So 3.12 static is the fastest for the torrent tools, and 3.14 static is a few percent faster still on CPU-bound loops. 3.14's experimental JIT (`PYTHON_JIT=1`) made no measurable difference. 3.15.2 (gcc 16.2, clang 21/22 tail-call) builds were slower than 3.12 on the replay. PGO+LTO itself is worth ~12–15% over a plain build.
+
+`3.14.10-pgo-static` is installed but not used. If a CPU-heavy script ever merits it, give that script its own env: list a second env on a later line of `.python-version` and use a `#!/usr/bin/env python3.14` shebang in that script. The system Python is never used, so nothing is ever installed with system pip.
 
 Install the third-party packages with `pip install -r requirements.txt`. It lists only the packages the scripts import directly (requests, pygame, numpy, PyOpenGL, numba, windows-curses on Windows) and leaves their own dependencies to pip. The torrent tools need only `requests`; the rest is for the graphics scripts.
 
