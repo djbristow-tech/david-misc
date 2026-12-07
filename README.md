@@ -8,7 +8,7 @@ Personal scripts on the WSL desktop: torrent-tracking tools, graphics toys, and 
 - [Torrent tools](#torrent-tools): Freshness Checker, Freshness Stats, Ubuntu Batch Fetch, Verify, Seed Audit, Payload Audit, Sizes, Official Probe
 - [Graphics and games](#graphics-and-games): 3D Pipes Screensaver, WSL GPU Health Check, Curses Maze, Pixel Erase Demo (Permutation vs Deck-of-Cards), Center Attractor, Center Walker Fill, Older snapshots
 - [DLA Circle](#dla-circle): Python version, Preset launchers, Rust version, Benchmark commands, Performance baseline, Optimization history
-- [My own early programs](#my-own-early-programs-my-stuff): `my-stuff/`, being ported from Python 2
+- [My own early programs](#my-own-early-programs-my-stuff): `my-stuff/`, ported from Python 2
 
 ## Python environment
 
@@ -867,7 +867,7 @@ The working copy lives in `~/bin/update.sh`; this repo keeps a copy of it.
 
 ## My own early programs (`my-stuff/`)
 
-Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged and being ported to Python 3 one at a time. Each port is its own commit, so `git log -p my-stuff/` shows exactly what changed from the original. Until a file is ported it won't run on Python 3, so `my-stuff/` is excluded from `ruff check .`. Lint a ported file by naming it: `ruff check my-stuff/<file>.py`. `test_my_stuff.py` runs each ported pygame program headless until its picture is finished.
+Programs I wrote myself years ago in Python 2, mostly with pygame, now ported to Python 3. The originals were committed unchanged first, and each port is its own commit, so `git log -p my-stuff/` shows exactly what changed. The ports keep the original code and style; `pyproject.toml` lists the ruff style rules they're exempt from. `test_my_stuff.py` runs each one: the pygame programs headless, either until the picture is finished or for a few seconds.
 
 | File | What it is | Ported |
 |---|---|---|
@@ -876,7 +876,6 @@ Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged 
 | `circle3.py` | Diffusion-limited aggregation: one walker at a time, launched from a circle that grows in four steps (25% to 100% of the radius). Plain Python, no speedups: a full run takes over 10 minutes. `dla_circle.py` is the fast version | yes |
 | `fractal.py` | An early DLA: walkers start on a circle and stick to the cluster growing from the center | yes |
 | `simple_fractal.py` | An earlier, simpler DLA: walkers start at a random window edge | yes |
-| `mandelbrot.py` | Mandelbrot set from an obfuscated, ASCII-art-shaped program | no |
 | `lisajous.py` | A point accelerating toward the center, drawing until it keeps retracing its own path; the original of `center_attractor.py` | yes |
 | `worm2.py` | A worm up to 10,000 pixels long that crawls between random points, erasing its tail as it goes | yes |
 | `fringe.py` | Fans of lines from every 5th pixel of the window edge to one random point | yes |
