@@ -876,7 +876,7 @@ Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged 
 | `circle3.py` | Diffusion-limited aggregation: one walker at a time, launched from a circle that grows in four steps (25% to 100% of the radius). Plain Python, no speedups: a full run takes over 10 minutes. `dla_circle.py` is the fast version | yes |
 | `fractal.py`, `simple_fractal.py` | pygame fractals | no |
 | `mandelbrot.py` | Mandelbrot set from an obfuscated, ASCII-art-shaped program | no |
-| `lisajous.py` | A point accelerating toward the center, drawing until it keeps retracing its own path; the original of `center_attractor.py` | no |
+| `lisajous.py` | A point accelerating toward the center, drawing until it keeps retracing its own path; the original of `center_attractor.py` | yes |
 | `worm2.py` | A wandering worm | no |
 | `fringe.py` | A pygame line pattern | no |
 | `random_square.py` | A small pygame demo | no |

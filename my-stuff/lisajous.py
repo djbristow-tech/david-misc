@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 import sys, pygame
 import math
@@ -10,8 +10,8 @@ maxx = 1024
 maxy = 768
 scale = 32
 max_already_drawn = 1000
-centx = maxx*scale/2
-centy = maxy*scale/2
+centx = maxx*scale//2
+centy = maxy*scale//2
 black = (0, 0, 0, 255)
 
 surf = pygame.display.set_mode((maxx, maxy))
@@ -47,8 +47,8 @@ while True:
         else:
             ya -= 1
 
-        ix = x / scale
-        iy = y / scale
+        ix = x // scale
+        iy = y // scale
 
         if surf.get_at((ix, iy)) != black:
             count += 1
