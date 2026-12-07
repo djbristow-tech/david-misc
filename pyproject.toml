@@ -16,7 +16,7 @@ line-length = 100
 #   E701/E702  one-liner `if x: y` and `a=1; b=2`
 #   E741       short loop names (l, I, O) in tight math loops
 #   F403/F405  `from OpenGL.GL import *` is idiomatic PyOpenGL
-"maze_curses.py"             = ["E701", "E702", "E741", "F403", "F405"]
+"maze.py"                    = ["E701", "E702", "E741", "F403", "F405"]
 "maze_curses_save.py"        = ["E701", "E702", "E741", "F403", "F405"]
 "pipes.py"                   = ["E701", "E702", "E741", "F403", "F405"]
 "center_attractor.py"        = ["E701", "E702", "E741", "F403", "F405"]

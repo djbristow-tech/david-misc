@@ -491,7 +491,7 @@ Needs `glxinfo` (`mesa-utils`); `eglinfo` (`mesa-utils-extra`) and `vulkaninfo` 
 Terminal maze game with multiple generation algorithms and solvers.
 
 ```bash
-python3 maze_curses.py
+python3 maze.py
 ```
 
 **Dependencies:** `curses` (stdlib on Linux/Mac; `pip install windows-curses` on Windows).
@@ -537,10 +537,10 @@ Footer shows `Opt` (optimal path length), `Rem` (steps remaining to exit), `Best
 
 ```bash
 # Unicode, Prim's algorithm, A* solver, animated build
-python3 maze_curses.py --charset unicode --algorithm prim --solver astar --build-anim
+python3 maze.py --charset unicode --algorithm prim --solver astar --build-anim
 
 # Fixed 30×15 maze with a seed, print to stdout
-python3 maze_curses.py --print --width 30 --height 15 --seed 42 --charset unicode
+python3 maze.py --print --width 30 --height 15 --seed 42 --charset unicode
 ```
 
 ### Pixel Erase Demo (Permutation vs Deck-of-Cards)
@@ -618,7 +618,7 @@ Options include `--width` / `--height`, `--dirs 4|8`, `--color` / `--no-color`, 
 
 An earlier version kept for reference; use the scripts above instead.
 
-- `maze_curses_save.py`: a saved copy of the curses maze, with the same options as `maze_curses.py`.
+- `maze_curses_save.py`: a saved copy of the curses maze, with the same options as `maze.py`.
 
 ## DLA Circle
 
