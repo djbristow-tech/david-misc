@@ -74,6 +74,11 @@ class PortedPygameProgramsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("RAN-WITHOUT-ERROR", result.stdout)
 
+    def test_worm2_runs(self):
+        result = run_headless("worm2.py", seconds=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("RAN-WITHOUT-ERROR", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

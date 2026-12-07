@@ -878,7 +878,7 @@ Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged 
 | `simple_fractal.py` | An earlier, simpler DLA: walkers start at a random window edge | yes |
 | `mandelbrot.py` | Mandelbrot set from an obfuscated, ASCII-art-shaped program | no |
 | `lisajous.py` | A point accelerating toward the center, drawing until it keeps retracing its own path; the original of `center_attractor.py` | yes |
-| `worm2.py` | A wandering worm | no |
+| `worm2.py` | A worm up to 10,000 pixels long that crawls between random points, erasing its tail as it goes | yes |
 | `fringe.py` | A pygame line pattern | no |
 | `random_square.py` | A small pygame demo | no |
 | `bounce6.py` | Single-player bounce (Pong-style) game | no |
