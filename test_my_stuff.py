@@ -22,7 +22,8 @@ MY_STUFF = HERE / "my-stuff"
 RUNNER = r'''
 import os, runpy, sys, time
 import pygame
-limit = float(sys.argv[2])
+script, limit = sys.argv[1], float(sys.argv[2])
+sys.argv = [script] + sys.argv[3:]     # the script sees only its own arguments
 start = time.perf_counter()
 real_get = pygame.event.get
 def get(*a, **k):
@@ -35,16 +36,17 @@ def wait(*a, **k):
     os._exit(0)
 pygame.event.get = get
 pygame.event.wait = wait
-runpy.run_path(sys.argv[1], run_name="__main__")
+runpy.run_path(script, run_name="__main__")
 '''
 
 
-def run_headless(script, seconds=0, timeout=120):
-    """Run a my-stuff script headless. seconds=0 runs it until it waits for a
-    key; otherwise it is stopped after that many seconds."""
+def run_headless(script, seconds=0, args=(), timeout=120):
+    """Run a my-stuff script headless, with args as its command line.
+    seconds=0 runs it until it waits for a key; otherwise it is stopped after
+    that many seconds."""
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
                PYGAME_HIDE_SUPPORT_PROMPT="1")
-    return subprocess.run([sys.executable, "-c", RUNNER, str(MY_STUFF / script), str(seconds)],
+    return subprocess.run([sys.executable, "-c", RUNNER, str(MY_STUFF / script), str(seconds), *args],
                           capture_output=True, text=True, env=env, timeout=timeout)
 
 
@@ -58,6 +60,11 @@ class PortedPygameProgramsTests(unittest.TestCase):
         result = run_headless("maze3.py")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("REACHED-KEY-WAIT", result.stdout)
+
+    def test_maze3_color_runs(self):
+        result = run_headless("maze3.py", seconds=3, args=["--color"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("RAN-WITHOUT-ERROR", result.stdout)
 
     def test_circle3_dla_runs(self):
         result = run_headless("circle3.py", seconds=5)

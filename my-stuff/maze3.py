@@ -7,11 +7,18 @@
 # and each straight run the generator carves knocks out the walls along it.
 # The algorithm is maze2.py's: random start, branch points on a stack, straight
 # runs of random length, and at a dead end jump to a random branch point.
-# As in maze2.py, each run gets its own random colour: it fills the cells it
-# carves and the gaps it knocks through, and the walls stay white.
+# With --color, each run gets its own random colour as in maze2.py: it fills
+# the cells it carves and the gaps it knocks through, and the walls stay white.
+# Without it, the corridors stay black.
 
 import sys, pygame
+import argparse
 import random
+
+parser = argparse.ArgumentParser(description="maze2.py's maze generator, drawn with walls.")
+parser.add_argument("--color", action="store_true",
+                    help="fill each straight run with its own random colour")
+args = parser.parse_args()
 
 pygame.init()
 
@@ -54,7 +61,10 @@ def fill_cell(surface, x, y, color):
 
 
 def random_color():
-    # maze2.py's colours: each channel 50-255, so no run is too dark to see
+    """A run's colour: with --color maze2.py's colours (each channel 50-255,
+    so no run is too dark to see), otherwise black."""
+    if not args.color:
+        return black
     return (random.randint(50, 255), random.randint(50, 255), random.randint(50, 255))
 
 
