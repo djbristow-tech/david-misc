@@ -37,6 +37,11 @@ class PortedPygameProgramsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("REACHED-KEY-WAIT", result.stdout)
 
+    def test_maze3_finishes_a_maze(self):
+        result = run_until_key_wait("maze3.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REACHED-KEY-WAIT", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

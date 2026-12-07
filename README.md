@@ -872,6 +872,7 @@ Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged 
 | File | What it is | Ported |
 |---|---|---|
 | `maze2.py` | Graphical maze: randomized depth-first search drawing straight colored runs (draws the corridors, not the walls) | yes |
+| `maze3.py` | The same generator drawn as a classic maze with thin walls: starts from a full grid and knocks walls out as it carves; entrance top-left, exit bottom-right | new in Python 3 |
 | `circle3.py` | Diffusion-limited aggregation inside a circle that grows in four steps | no |
 | `fractal.py`, `simple_fractal.py` | pygame fractals | no |
 | `mandelbrot.py` | Mandelbrot set from an obfuscated, ASCII-art-shaped program | no |
