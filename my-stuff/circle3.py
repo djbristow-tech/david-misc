@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 import sys, pygame
 import math
@@ -8,8 +8,8 @@ pygame.init()
 
 maxx = 512
 maxy = 512
-centx = maxx/2
-centy = maxy/2
+centx = maxx//2
+centy = maxy//2
 real_radius = min(centx, centy)-1
 draw_color = (255, 255, 255, 255)
 circle_color = (255, 0, 0, 255)
