@@ -18,11 +18,22 @@ import random
 parser = argparse.ArgumentParser(description="maze2.py's maze generator, drawn with walls.")
 parser.add_argument("--color", action="store_true",
                     help="fill each straight run with its own random colour")
+parser.add_argument("--width", type=int, metavar="CELLS",
+                    help="maze width in cells (default: fill a 1024x768 window)")
+parser.add_argument("--height", type=int, metavar="CELLS",
+                    help="maze height in cells (default: fill a 1024x768 window)")
+parser.add_argument("--cell", type=int, default=16, metavar="PIXELS",
+                    help="pixels per cell, wall line included (default 16)")
 args = parser.parse_args()
+for name in ("width", "height"):
+    if getattr(args, name) is not None and getattr(args, name) < 1:
+        parser.error(f"--{name} must be at least 1")
+if args.cell < 3:
+    parser.error("--cell must be at least 3")
 
 pygame.init()
 
-cell = 16                 # pixels per cell, wall line included
+cell = args.cell          # pixels per cell, wall line included
 linelen = 32              # longest straight run tried, as in maze2.py
 runs_per_second = 60      # carving speed: one run per frame, ~15 s a maze (0 = no limit)
 true_maxx = 1024
@@ -30,8 +41,20 @@ true_maxy = 768
 wall_color = (255, 255, 255)
 black = (0, 0, 0)
 
-maxx = (true_maxx - 1) // cell        # cells across (63)
-maxy = (true_maxy - 1) // cell        # cells down (47)
+pad = 8                   # border around a fixed-size maze
+
+# By default the maze fills the window (63x47 cells of 16 px); --width and
+# --height fix the maze size instead, and the window is sized to fit it.
+if args.width:
+    maxx = args.width
+    true_maxx = maxx * cell + 1 + 2 * pad
+else:
+    maxx = (true_maxx - 1) // cell    # cells across
+if args.height:
+    maxy = args.height
+    true_maxy = maxy * cell + 1 + 2 * pad
+else:
+    maxy = (true_maxy - 1) // cell    # cells down
 left = (true_maxx - maxx * cell) // 2     # centre the maze in the window
 top = (true_maxy - maxy * cell) // 2
 

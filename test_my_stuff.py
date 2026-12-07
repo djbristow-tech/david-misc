@@ -61,6 +61,22 @@ class PortedPygameProgramsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("REACHED-KEY-WAIT", result.stdout)
 
+    def test_maze3_fixed_size_finishes(self):
+        result = run_headless("maze3.py", args=["--width", "12", "--height", "8", "--cell", "24"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REACHED-KEY-WAIT", result.stdout)
+
+    def test_maze3_one_cell_maze_finishes(self):
+        result = run_headless("maze3.py", args=["--width", "1", "--height", "1"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REACHED-KEY-WAIT", result.stdout)
+
+    def test_maze3_rejects_bad_sizes(self):
+        for args in (["--width", "0"], ["--height", "-3"], ["--cell", "2"]):
+            result = run_headless("maze3.py", args=args)
+            self.assertEqual(result.returncode, 2, args)
+            self.assertIn("must be at least", result.stderr)
+
     def test_maze3_color_runs(self):
         result = run_headless("maze3.py", seconds=3, args=["--color"])
         self.assertEqual(result.returncode, 0, result.stderr)
