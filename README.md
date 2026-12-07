@@ -616,11 +616,9 @@ Options include `--width` / `--height`, `--dirs 4|8`, `--color` / `--no-color`, 
 
 ### Older snapshots
 
-Earlier versions kept for reference; use the scripts above instead.
+An earlier version kept for reference; use the scripts above instead.
 
-- `maze.py`: an early, much simpler terminal maze (draws and optionally solves one maze), before `maze_curses.py`.
 - `maze_curses_save.py`: a saved copy of the curses maze, with the same options as `maze_curses.py`.
-- `pipes-1.py`: an early version of the pipes screensaver.
 
 ## DLA Circle
 

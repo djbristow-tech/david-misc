@@ -10,7 +10,7 @@ requests
 # Graphics: pipes, DLA, center attractor/walker, pixel erase
 pygame
 numpy
-PyOpenGL  # pipes.py and pipes-1.py (3D)
+PyOpenGL  # pipes.py (3D)
 
 # Optional speedup: dla_circle.py --numba and center_attractor.py
 numba
