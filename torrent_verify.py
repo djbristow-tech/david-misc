@@ -207,6 +207,20 @@ def windows_file_hash(path, algo: str, on_progress=None, *, mounts_file: str = "
     return digest
 
 
+def hasher_description(directory, *, mounts_file: str = "/proc/mounts") -> str:
+    """One line for the report header: which hasher this run will use for images
+    in `directory`, and why. (If PowerShell then fails, hash_file still notes the
+    fallback when it happens.)"""
+    if HASH_BACKEND == "linux":
+        return "hashing in Linux (Python hashlib; --hasher linux)"
+    win = windows_path_for(directory, mounts_file)
+    if win is None:
+        return "hashing in Linux (Python hashlib; images aren't on a Windows drive)"
+    if shutil.which(POWERSHELL) is None:
+        return f"hashing in Linux (Python hashlib; {POWERSHELL} not found)"
+    return f"hashing with Windows PowerShell ({POWERSHELL}; {win} is on a Windows drive)"
+
+
 _fallback_noted = False
 
 
@@ -1530,6 +1544,7 @@ def _main() -> int:
 
     if not yaml_mode:
         print(f"{st['bold']}Verifying {total} torrent(s) against official checksums…{st['reset']}")
+        print(f"    {st['dim']}{hasher_description(args.torrent_dir)}{st['reset']}")
 
     counts: dict[str, int] = {}
     all_rows = []

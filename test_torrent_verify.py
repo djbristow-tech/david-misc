@@ -400,6 +400,42 @@ class SizeOnNameLineTests(unittest.TestCase):
         self.assertNotIn("size_bytes", tv.emit_yaml([("x.iso", "SKIP", "d")], 1, {"SKIP": 1}))
 
 
+class HasherDescriptionTests(unittest.TestCase):
+    def setUp(self):
+        saved = (tv.HASH_BACKEND, tv.POWERSHELL)
+        self.addCleanup(lambda: (setattr(tv, "HASH_BACKEND", saved[0]),
+                                 setattr(tv, "POWERSHELL", saved[1])))
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.mounts = str(Path(d.name) / "mounts")
+        Path(self.mounts).write_text(MOUNTS)
+
+    def test_linux_flag_wins(self):
+        tv.HASH_BACKEND = "linux"
+        self.assertIn("--hasher linux", tv.hasher_description("/mnt/d/x", mounts_file=self.mounts))
+
+    def test_not_on_windows_drive(self):
+        tv.HASH_BACKEND = "auto"
+        self.assertIn("aren't on a Windows drive",
+                      tv.hasher_description("/home/u/t", mounts_file=self.mounts))
+
+    def test_powershell_missing(self):
+        tv.HASH_BACKEND = "auto"
+        tv.POWERSHELL = "/nonexistent/powershell.exe"
+        with mock.patch("os.path.realpath", side_effect=lambda p: p):
+            text = tv.hasher_description("/mnt/d/Downloads/Torrents", mounts_file=self.mounts)
+        self.assertIn("not found", text)
+
+    def test_powershell_used(self):
+        tv.HASH_BACKEND = "auto"
+        tv.POWERSHELL = "powershell.exe"
+        with mock.patch("os.path.realpath", side_effect=lambda p: p), \
+                mock.patch("shutil.which", return_value="/mnt/c/x/powershell.exe"):
+            text = tv.hasher_description("/mnt/d/Downloads/Torrents", mounts_file=self.mounts)
+        self.assertEqual(text, "hashing with Windows PowerShell (powershell.exe; "
+                               "D:\\Downloads\\Torrents is on a Windows drive)")
+
+
 class ChecksumPrefetcherTests(unittest.TestCase):
     def test_results_errors_and_unknown_names(self):
         def resolve(name):
