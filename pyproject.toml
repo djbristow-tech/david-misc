@@ -22,8 +22,8 @@ extend-exclude = ["my-stuff"]
 "maze.py"                    = ["E701", "E702", "E741", "F403", "F405"]
 "maze_curses_save.py"        = ["E701", "E702", "E741", "F403", "F405"]
 # my-stuff/: ports keep the original compact style (`import sys, pygame`,
-# one-line `if x: y`, a C-style `break;`, leftover unused imports)
-"my-stuff/*.py"              = ["E401", "E701", "E702", "E703", "F401"]
+# one-line `if x: y`, a C-style `break;`, leftover unused imports, `== None`)
+"my-stuff/*.py"              = ["E401", "E701", "E702", "E703", "E711", "F401"]
 "pipes.py"                   = ["E701", "E702", "E741", "F403", "F405"]
 "center_attractor.py"        = ["E701", "E702", "E741", "F403", "F405"]
 "center_walker_fill.py"      = ["E701", "E702", "E741", "F403", "F405"]

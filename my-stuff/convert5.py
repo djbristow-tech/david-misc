@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 import sys
 import os
@@ -133,7 +133,7 @@ def work_on_file(name, ftype):
 def walker(arg, dirname, fnames):
     for f in fnames:
         nf = dirname + "/" + f
-        for k,v in cpdict.iteritems():
+        for k,v in cpdict.items():
             if k != newformat:
                 extension = os.path.splitext(nf)[1]
                 if extension == v['ext']:
@@ -143,7 +143,7 @@ def walker(arg, dirname, fnames):
 
 usage = "usage: %prog [options] [paths...]"
 parser = optparse.OptionParser(usage=usage)
-for k,v in cpdict.iteritems():
+for k,v in cpdict.items():
     parser.add_option(v["short_opt"],v["long_opt"], dest="which",
                       help="Convert files to "+v["name"]+" format",
                       action="store_const", const=k)
@@ -153,12 +153,15 @@ for k,v in cpdict.iteritems():
 newformat = options.which
 
 if newformat == None:
-    print "You must choose a compression format"
+    print("You must choose a compression format")
     parser.print_help()
     sys.exit(1)
 
 if args == []:
     args = ["."]
 
+# os.path.walk() is gone in Python 3; os.walk() gives each directory and
+# the files in it (os.path.walk also listed subdirectories with the files)
 for d in args:
-    os.path.walk(d, walker, None)
+    for dirname, dirnames, fnames in os.walk(d):
+        walker(None, dirname, fnames)

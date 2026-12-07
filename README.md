@@ -882,7 +882,7 @@ Programs I wrote myself years ago, in Python 2 with pygame, copied in unchanged 
 | `fringe.py` | Fans of lines from every 5th pixel of the window edge to one random point | yes |
 | `random_square.py` | Fills a 900×900 window with random black and white pixels, one at a time | yes |
 | `bounce6.py` | Single-player bounce (Pong-style) game | no |
-| `convert5.py` | Converts archives between compression formats | no |
+| `convert5.py` | Converts every gzip/bzip2/lzma/xz archive under the given paths to the chosen format, testing each before and after; keeps the originals (deleting was never switched on) | yes |
 | `shuffle2.py` | Fisher–Yates shuffle of a 52-card deck | yes |
 | `bubb2.py` | Bubble and selection sorts; times a selection sort of 5,000 numbers | yes |
 

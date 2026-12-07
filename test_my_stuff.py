@@ -6,10 +6,14 @@ an exception is the test. Programs too slow to finish in a test (the DLA takes
 over 10 minutes) instead have to run for a few seconds without an exception.
 """
 import ast
+import gzip
+import lzma
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -106,6 +110,24 @@ class PortedTextProgramsTests(unittest.TestCase):
         result = self.run_script("bubb2.py")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Time to sort:", result.stdout)
+
+    @unittest.skipUnless(shutil.which("gzip") and shutil.which("xz"), "needs gzip and xz")
+    def test_convert5_gz_to_xz(self):
+        data = b"".join(b"%d\n" % i for i in range(20000))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            (tmp / "sub").mkdir()
+            for name in ("a.gz", "sub/with spaces.gz"):
+                (tmp / name).write_bytes(gzip.compress(data))
+            (tmp / "bad.gz").write_bytes(b"not gzip\n")
+            result = subprocess.run([sys.executable, str(MY_STUFF / "convert5.py"), "-x", "."],
+                                    cwd=tmp, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name in ("a.xz", "sub/with spaces.xz"):
+                self.assertEqual(lzma.decompress((tmp / name).read_bytes()), data)
+            self.assertTrue((tmp / "a.gz").exists())        # originals kept
+            self.assertFalse((tmp / "bad.xz").exists())     # corrupt input skipped
+            self.assertIn("bad.gz: test, [test failed, skipping]", result.stdout)
 
 
 if __name__ == "__main__":
