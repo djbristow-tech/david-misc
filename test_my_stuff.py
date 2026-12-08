@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Smoke tests for the ported my-stuff/ programs.
 
 Each pygame program runs headless (SDL dummy driver) until it first waits for
