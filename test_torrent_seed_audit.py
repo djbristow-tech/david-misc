@@ -356,14 +356,36 @@ class WebApiTests(unittest.TestCase):
         self.assertIsNone(tsa.windows_host_ip(str(route)))
         self.assertIsNone(tsa.windows_host_ip(str(self.dir / "missing")))
 
+    def test_wsl_networking_mode(self) -> None:
+        def run(stdout: str, rc: int = 0):
+            return mock.Mock(stdout=stdout, returncode=rc)
+        with mock.patch("subprocess.run", return_value=run("mirrored\n")):
+            self.assertEqual(tsa.wsl_networking_mode(), "mirrored")
+        with mock.patch("subprocess.run", return_value=run("NAT\n")):
+            self.assertEqual(tsa.wsl_networking_mode(), "nat")
+        with mock.patch("subprocess.run", return_value=run("", 1)):
+            self.assertIsNone(tsa.wsl_networking_mode())
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            self.assertIsNone(tsa.wsl_networking_mode())
+
     def test_load_credentials(self) -> None:
         self.assertIsNone(tsa.load_credentials(str(self.dir / "nope")))
         path = self._creds_file("[webui]\nusername = u\npassword = p%w\nurl = http://h:1/\n")
-        self.assertEqual(tsa.load_credentials(path),
-                         {"username": "u", "password": "p%w", "url": "http://h:1"})
+        with mock.patch.object(tsa, "default_webui_host", return_value="127.0.0.1") as auto:
+            self.assertEqual(tsa.load_credentials(path),
+                             {"username": "u", "password": "p%w", "url": "http://h:1"})
+        auto.assert_not_called()  # an explicit url wins over host detection
         path = self._creds_file("[webui]\nusername = u\npassword = p\n")
-        with mock.patch.object(tsa, "windows_host_ip", return_value="10.0.0.1"):
+        with mock.patch.object(tsa, "wsl_networking_mode", return_value="nat"), \
+                mock.patch.object(tsa, "windows_host_ip", return_value="10.0.0.1"):
             self.assertEqual(tsa.load_credentials(path)["url"], "http://10.0.0.1:8080")
+        with mock.patch.object(tsa, "wsl_networking_mode", return_value="mirrored"), \
+                mock.patch.object(tsa, "windows_host_ip", return_value="192.168.1.1"):
+            self.assertEqual(tsa.load_credentials(path)["url"], "http://127.0.0.1:8080")
+        with mock.patch.object(tsa, "wsl_networking_mode", return_value=None), \
+                mock.patch.object(tsa, "windows_host_ip", return_value=None), \
+                self.assertRaises(tsa.ApiError):
+            tsa.load_credentials(path)
         for text in ("username = u\n", "[webui]\nusername = u\n", "[webui]\npassword = p\n"):
             with self.assertRaises(tsa.ApiError):
                 tsa.load_credentials(self._creds_file(text))

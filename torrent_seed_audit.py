@@ -70,7 +70,8 @@ DEFAULT_MIN_AGE_DAYS = 30.0
 #   [webui]
 #   username = ...
 #   password = ...
-#   url = http://host:8080      (optional; default: the Windows host, see below)
+#   url = http://host:8080      (optional; default: the Windows host, see
+#                                 default_webui_host below)
 DEFAULT_CREDENTIALS = os.path.expanduser("~/.config/qbittorrent-audit/credentials")
 DEFAULT_WEBUI_PORT = 8080
 API_TIMEOUT_SECONDS = 5.0
@@ -221,6 +222,27 @@ def windows_host_ip(route_file: str = "/proc/net/route") -> str | None:
     return None
 
 
+def wsl_networking_mode() -> str | None:
+    """WSL's networking mode ('nat', 'mirrored', ...) from `wslinfo`, or None
+    when it can't be asked (not WSL, or a WSL too old to have wslinfo)."""
+    try:
+        cp = subprocess.run(["wslinfo", "--networking-mode"], capture_output=True,
+                            text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    mode = cp.stdout.strip().lower()
+    return mode if cp.returncode == 0 and mode else None
+
+
+def default_webui_host() -> str | None:
+    """Where Windows' qBittorrent is reached from WSL. In mirrored networking
+    WSL shares Windows' loopback and the default gateway is the LAN router, so
+    use 127.0.0.1. Otherwise (NAT, the default) Windows is the default gateway."""
+    if wsl_networking_mode() == "mirrored":
+        return "127.0.0.1"
+    return windows_host_ip()
+
+
 def load_credentials(path: str) -> dict | None:
     """{'username', 'password', 'url'} from the credentials file, or None if the
     file doesn't exist. Raises ApiError if it exists but is incomplete."""
@@ -242,9 +264,9 @@ def load_credentials(path: str) -> dict | None:
         raise ApiError(f"{path} needs both username and password under [webui]")
     url = sec.get("url")
     if not url:
-        host = windows_host_ip()
+        host = default_webui_host()
         if host is None:
-            raise ApiError("no url in credentials and no default gateway found")
+            raise ApiError("no url in credentials and no Windows host found")
         url = f"http://{host}:{DEFAULT_WEBUI_PORT}"
     return {"username": sec["username"], "password": sec["password"],
             "url": url.rstrip("/")}
