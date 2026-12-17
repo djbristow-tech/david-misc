@@ -38,10 +38,12 @@ from email.utils import parsedate_to_datetime
 from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple, TypeVar, Union
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
+
+from torrent_payload_audit import bdecode
 
 
 TORRENT_DIR = Path("/mnt/d/Downloads/Torrents")
@@ -179,6 +181,8 @@ FOSSTORRENTS_BAZZITE_URL = "https://fosstorrents.com/distributions/bazzite/"
 FOSSTORRENTS_ALPINE_URL = "https://fosstorrents.com/distributions/alpine-linux/"
 FOSSTORRENTS_SYSTEMRESCUE_URL = "https://fosstorrents.com/softwares/system-rescue/"
 FOSSTORRENTS_TRUENAS_URL = "https://fosstorrents.com/distributions/truenas/"
+# FossTorrents serves every .torrent from here by filename (404 once replaced).
+FOSSTORRENTS_DOWNLOAD_URL = "https://fosstorrents.com/files/download.php?file="
 FOSSTORRENTS_POPOS_FEED_CANDIDATES = (
     "https://fosstorrents.com/distributions/pop-os/feed/",
     "https://fosstorrents.com/distributions/pop-os/rss/",
@@ -409,7 +413,7 @@ class CheckResult:
     source: str
     local: Optional[str]
     upstream: Optional[str]
-    status: str  # "OK", "UPDATE", "WARN", "WAITING", "UNKNOWN", "ERROR"
+    status: str  # "OK", "UPDATE", "IDENTICAL", "WARN", "WAITING", "UNKNOWN", "ERROR"
     expires: Optional[str] = None
     detail: str = ""
 
@@ -1046,7 +1050,7 @@ def format_timing_summary(
     ordered_checks = sorted(summary.checks, key=lambda item: item.seconds, reverse=True)
     visible_checks = ordered_checks if show_all else ordered_checks[:max(0, top_n)]
     for timing in visible_checks:
-        lines.append(f"TIMING | {timing.seconds:6.2f}s | {timing.status:7} | {timing.name}")
+        lines.append(f"TIMING | {timing.seconds:6.2f}s | {timing.status:9} | {timing.name}")
     if summary.retried_fetches:
         ordered_retries = sorted(summary.retried_fetches, key=lambda item: item.seconds, reverse=True)
         for retry in ordered_retries:
@@ -3163,6 +3167,103 @@ def build_result(
     )
 
 
+def torrent_info_hash(data: bytes) -> Optional[str]:
+    """SHA-1 of the bencoded `info` dict (the torrent's identity), or None if
+    `data` isn't a well-formed torrent."""
+    try:
+        if data[:1] != b"d":
+            return None
+        i = 1
+        while data[i:i + 1] != b"e":
+            key, i = bdecode(data, i)
+            start = i
+            _, i = bdecode(data, i)
+            if key == b"info":
+                return hashlib.sha1(data[start:i]).hexdigest()
+    except (ValueError, IndexError, RecursionError):
+        return None
+    return None
+
+
+def fetch_torrent_bytes(url: str, timeout: Optional[int] = None) -> Optional[bytes]:
+    """GET a .torrent file. None on any failure (non-200, network error)."""
+    used_timeout = runtime_config().http_timeout_seconds if timeout is None else timeout
+    try:
+        resp = http_session().get(url, timeout=used_timeout, headers=request_headers_for_url(url))
+    except requests.RequestException:
+        return None
+    return resp.content if resp.status_code == 200 else None
+
+
+def identical_relabel_result(
+    spec: CheckSpec,
+    result: CheckResult,
+    filenames: list[str],
+    torrent_dir: Path,
+    fetch: Optional[Callable[[str], Optional[bytes]]] = None,
+) -> CheckResult:
+    """Turn a FossTorrents UPDATE into IDENTICAL when the new version's .torrent
+    has the same info hash as the local one, i.e. FossTorrents only relabeled
+    the version and the image is byte-for-byte the same (seen with Bazzite
+    45.20261216 -> 45.20261217 on 2026-12-17). The new filename is the local
+    one with the version swapped; anything that doesn't fit that shape, or any
+    fetch/parse failure, leaves the UPDATE as it was."""
+    local, upstream = result.local, result.upstream
+    if (
+        result.status != "UPDATE"
+        or result.source != "FOSS Torrents"
+        or not local
+        or not upstream
+        or local == upstream
+    ):
+        return result
+    mine = [fn for fn in filenames if local in fn and spec.local_get([fn]) == local]
+    if len(mine) != 1:
+        return result
+    new_name = mine[0].replace(local, upstream, 1)
+    try:
+        local_hash = torrent_info_hash((torrent_dir / mine[0]).read_bytes())
+    except OSError:
+        return result
+    data = (fetch or fetch_torrent_bytes)(FOSSTORRENTS_DOWNLOAD_URL + quote(new_name))
+    new_hash = torrent_info_hash(data) if data else None
+    if local_hash is None or new_hash != local_hash:
+        return result
+    detail = (
+        f"Same image: FossTorrents relabeled {local} as {upstream} "
+        f"(identical info hash {local_hash[:12]}); nothing to change in qBittorrent. "
+        f"To clear this row, swap the local file {mine[0]} for {new_name}"
+    )
+    return replace(result, status="IDENTICAL", detail=detail)
+
+
+RELABEL_WORKERS = 9  # one per Bazzite live edition: a full relabel batch in one round
+
+
+def apply_identical_relabels(
+    checks: list[CheckSpec],
+    results: list[CheckResult],
+    filenames: list[str],
+    torrent_dir: Path,
+) -> list[CheckResult]:
+    """identical_relabel_result() over a run's results, fetching in parallel.
+    Only FossTorrents UPDATE rows can fetch; with none, no pool is started.
+    Each fetch is bounded by the run's HTTP timeout. Nine serial fetches took
+    10-13s on 2026-12-17 (~1.2-1.5s each to fosstorrents.com)."""
+    todo = [i for i, r in enumerate(results) if r.status == "UPDATE" and r.source == "FOSS Torrents"]
+    if not todo:
+        return results
+    out = list(results)
+    with ThreadPoolExecutor(max_workers=min(RELABEL_WORKERS, len(todo))) as ex:
+        futures = {
+            i: submit_ctx(ex, identical_relabel_result, checks[i], results[i], filenames, torrent_dir)
+            for i in todo
+        }
+        for i, fut in futures.items():
+            out[i] = fut.result()
+    return out
+
+
 def apply_activity_detail(result: CheckResult) -> CheckResult:
     activity_detail = upstream_activity_detail(result.name, result.upstream)
     if not activity_detail:
@@ -4754,7 +4855,9 @@ def _run_checks_internal(
                     indexed_timings[idx] = elapsed
                     if show_progress:
                         print(f"[{idx}/{total}] {result.status} {spec.name}", file=sys.stderr, flush=True)
-            ordered_results = [indexed_results[idx] for idx in range(1, total + 1)]
+            ordered_results = apply_identical_relabels(
+                checks, [indexed_results[idx] for idx in range(1, total + 1)], filenames, torrent_dir
+            )
             if not collect_timings or collector is None:
                 return ordered_results, filenames, None
             _mark("worker_join", _t)
@@ -4812,8 +4915,10 @@ def run_checks(
     return results
 
 
-def summarize_non_ok_results(non_ok: list[CheckResult]) -> tuple[str, int, int, int, int, int]:
+def summarize_non_ok_results(non_ok: list[CheckResult]) -> tuple[str, int, int, int, int, int, int]:
+    """(summary status, updates, warnings, waiting, unknown, errors, identical)."""
     update_count = sum(1 for r in non_ok if r.status == "UPDATE")
+    identical_count = sum(1 for r in non_ok if r.status == "IDENTICAL")
     warn_count = sum(1 for r in non_ok if r.status == "WARN")
     waiting_count = sum(1 for r in non_ok if r.status == "WAITING")
     unknown_count = sum(1 for r in non_ok if r.status == "UNKNOWN")
@@ -4824,11 +4929,13 @@ def summarize_non_ok_results(non_ok: list[CheckResult]) -> tuple[str, int, int, 
         summary_status = "UPDATE"
     elif warn_count > 0:
         summary_status = "WARN"
+    elif identical_count > 0:
+        summary_status = "IDENTICAL"
     elif unknown_count > 0:
         summary_status = "UNKNOWN"
     else:
         summary_status = "WAITING"
-    return summary_status, update_count, warn_count, waiting_count, unknown_count, error_count
+    return summary_status, update_count, warn_count, waiting_count, unknown_count, error_count, identical_count
 
 
 def annotate_result(result: CheckResult, now: Optional[datetime] = None) -> CheckResult:
@@ -5056,6 +5163,7 @@ def _append_run_log(
         "total": len(results),
         "ok": sum(1 for r in results if r.status == "OK"),
         "update": sum(1 for r in results if r.status == "UPDATE"),
+        "identical": sum(1 for r in results if r.status == "IDENTICAL"),
         "warn": sum(1 for r in results if r.status == "WARN"),
         "waiting": sum(1 for r in results if r.status == "WAITING"),
         "unknown": sum(1 for r in results if r.status == "UNKNOWN"),
@@ -5090,7 +5198,7 @@ def main() -> int:
     parser.add_argument(
         "--short",
         action="store_true",
-        help="Print only UPDATE/UNKNOWN/ERROR result lines.",
+        help="Print only non-OK result lines.",
     )
     parser.add_argument(
         "--quiet",
@@ -5273,7 +5381,7 @@ def main() -> int:
     lifecycle_note = lifecycle_feed_issue_note()
 
     any_update = any(r.status == "UPDATE" for r in results)
-    any_warn = any(r.status == "WARN" for r in results)
+    any_warn = any(r.status in ("WARN", "IDENTICAL") for r in results)
     any_error = any(r.status == "ERROR" for r in results)
 
     if args.json:
@@ -5308,9 +5416,9 @@ def main() -> int:
                 for candidate in removal_candidates:
                     print(f"REMOVE | {candidate.filename} | {candidate.reason}")
         else:
-            summary_status, update_count, warn_count, waiting_count, unknown_count, error_count = summarize_non_ok_results(non_ok)
+            summary_status, update_count, warn_count, waiting_count, unknown_count, error_count, identical_count = summarize_non_ok_results(non_ok)
             print(
-                f"{summary_status} | {update_count} updates | {warn_count} warnings | {waiting_count} waiting | {unknown_count} unknown | {error_count} errors"
+                f"{summary_status} | {update_count} updates | {identical_count} identical | {warn_count} warnings | {waiting_count} waiting | {unknown_count} unknown | {error_count} errors"
             )
             for r in non_ok:
                 local = r.local or "-"
@@ -5331,16 +5439,16 @@ def main() -> int:
             upstream = r.upstream or "-"
             expires = r.expires or "-"
             print(
-                f"{r.status:7} | {r.name:28} | src: {source_short(r.source):8} | "
+                f"{r.status:9} | {r.name:28} | src: {source_short(r.source):8} | "
                 f"local: {local:24} | upstream: {upstream:24} | expires: {expires:10} | {r.detail}"
             )
         non_ok = [r for r in results if r.status != "OK"]
         if not non_ok:
             print(f"OK | {len(results)} checks | all up to date")
         else:
-            summary_status, update_count, warn_count, waiting_count, unknown_count, error_count = summarize_non_ok_results(non_ok)
+            summary_status, update_count, warn_count, waiting_count, unknown_count, error_count, identical_count = summarize_non_ok_results(non_ok)
             print(
-                f"{summary_status} | {update_count} updates | {warn_count} warnings | {waiting_count} waiting | {unknown_count} unknown | {error_count} errors"
+                f"{summary_status} | {update_count} updates | {identical_count} identical | {warn_count} warnings | {waiting_count} waiting | {unknown_count} unknown | {error_count} errors"
             )
         if removal_candidates:
             print("These torrents in your directory are no longer supported and should be removed:")

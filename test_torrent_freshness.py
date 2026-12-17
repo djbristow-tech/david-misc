@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 
+import hashlib
 import threading
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -1821,17 +1823,114 @@ class ParserFixtureTests(unittest.TestCase):
             tf.CheckResult("C", "Official", "1", "1", "WARN"),
         ]
 
-        summary_status, update_count, warn_count, waiting_count, unknown_count, error_count = (
+        summary_status, update_count, warn_count, waiting_count, unknown_count, error_count, _identical = (
             tf.summarize_non_ok_results(non_ok)
         )
 
         self.assertEqual(summary_status, "UPDATE")
         self.assertEqual((update_count, warn_count, waiting_count, unknown_count, error_count), (1, 1, 1, 0, 0))
 
+    def test_summarize_non_ok_results_counts_identical(self) -> None:
+        non_ok = [
+            tf.CheckResult("A", "FOSS Torrents", "1", "2", "IDENTICAL"),
+            tf.CheckResult("B", "Official", "Build35.8", "Build37.2", "WAITING"),
+        ]
+        summary = tf.summarize_non_ok_results(non_ok)
+        self.assertEqual(summary[0], "IDENTICAL")
+        self.assertEqual(summary[6], 1)
+        self.assertEqual(summary[1], 0)
+        with_update = tf.summarize_non_ok_results(non_ok + [tf.CheckResult("C", "Official", "1", "2", "UPDATE")])
+        self.assertEqual(with_update[0], "UPDATE")
+
+    def test_torrent_info_hash_ignores_outer_metadata(self) -> None:
+        info = b"d6:lengthi5e4:name5:a.iso12:piece lengthi16384e6:pieces20:" + b"x" * 20 + b"e"
+        a = b"d8:announce3:foo13:creation datei1e4:info" + info + b"e"
+        b = b"d8:announce3:bar13:creation datei2e4:info" + info + b"e"
+        self.assertEqual(tf.torrent_info_hash(a), tf.torrent_info_hash(b))
+        self.assertEqual(tf.torrent_info_hash(a), hashlib.sha1(info).hexdigest())
+        self.assertIsNone(tf.torrent_info_hash(b"<html>404</html>"))
+        self.assertIsNone(tf.torrent_info_hash(b"d8:announce3:fooe"))  # no info dict
+        self.assertIsNone(tf.torrent_info_hash(b"d4:info"))  # truncated
+
+    def test_torrent_info_hash_uses_raw_info_bytes(self) -> None:
+        # Same decoded values, different bytes (keys out of order): a re-encoding
+        # hash would call these equal; the raw-bytes hash must not.
+        sorted_info = b"d6:lengthi5e4:name5:a.isoe"
+        unsorted_info = b"d4:name5:a.iso6:lengthi5ee"
+        a = tf.torrent_info_hash(b"d4:info" + sorted_info + b"e")
+        b = tf.torrent_info_hash(b"d4:info" + unsorted_info + b"e")
+        self.assertIsNotNone(a)
+        self.assertIsNotNone(b)
+        self.assertNotEqual(a, b)
+        self.assertEqual(b, hashlib.sha1(unsorted_info).hexdigest())
+
+    def test_apply_identical_relabels_only_touches_foss_updates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            spec, result, names, new_bytes = self._relabel_setup(tmp)
+            ok = tf.CheckResult("Other", "FOSS Torrents", "1", "1", "OK")
+            official = tf.CheckResult("Off", "Official", "1", "2", "UPDATE")
+            with mock.patch.object(tf, "fetch_torrent_bytes", return_value=new_bytes) as fetch:
+                out = tf.apply_identical_relabels([spec, spec, spec], [ok, result, official], names, Path(tmp))
+            self.assertEqual([r.status for r in out], ["OK", "IDENTICAL", "UPDATE"])
+            self.assertEqual(fetch.call_count, 1)
+            with mock.patch.object(tf, "fetch_torrent_bytes") as fetch:
+                self.assertEqual(tf.apply_identical_relabels([spec], [ok], names, Path(tmp)), [ok])
+            fetch.assert_not_called()
+
+    def _relabel_setup(self, tmp: str, new_info_suffix: bytes = b""):
+        info = b"d6:lengthi5e4:name5:a.iso12:piece lengthi16384e6:pieces20:" + b"x" * 20 + b"e"
+        new_info = info[:-1] + new_info_suffix + b"e" if new_info_suffix else info
+        local_name = "bazzite-45.20261216-deck-stable-live-amd64.iso.torrent"
+        (Path(tmp) / local_name).write_bytes(b"d7:comment3:old4:info" + info + b"e")
+        new_bytes = b"d7:comment3:new4:info" + new_info + b"e"
+        spec = tf.regex_check(
+            "Bazzite Deck",
+            r"^bazzite-(\d+\.\d{8}(?:\.\d+)?)-deck-stable(?:-live)?-amd64\.iso\.torrent$",
+            tf.FOSSTORRENTS_BAZZITE_URL,
+            r"x",
+        )
+        other = "bazzite-45.20261216-deck-gnome-stable-live-amd64.iso.torrent"
+        (Path(tmp) / other).write_bytes(b"d4:info" + info + b"e")
+        result = tf.CheckResult("Bazzite Deck", "FOSS Torrents", "45.20261216", "45.20261217", "UPDATE",
+                                detail="Update available: 45.20261216 -> 45.20261217")
+        return spec, result, [local_name, other], new_bytes
+
+    def test_identical_relabel_marks_same_info_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            spec, result, names, new_bytes = self._relabel_setup(tmp)
+            urls: list[str] = []
+            def fetch(url: str):
+                urls.append(url)
+                return new_bytes
+            out = tf.identical_relabel_result(spec, result, names, Path(tmp), fetch=fetch)
+        self.assertEqual(out.status, "IDENTICAL")
+        self.assertIn("relabeled 45.20261216 as 45.20261217", out.detail)
+        self.assertIn("nothing to change in qBittorrent", out.detail)
+        self.assertEqual(urls, [tf.FOSSTORRENTS_DOWNLOAD_URL
+                                + "bazzite-45.20261217-deck-stable-live-amd64.iso.torrent"])
+
+    def test_identical_relabel_keeps_update_when_image_changed_or_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            spec, result, names, new_bytes = self._relabel_setup(tmp, new_info_suffix=b"7:private" + b"i1e")
+            self.assertEqual(tf.identical_relabel_result(spec, result, names, Path(tmp),
+                                                         fetch=lambda u: new_bytes), result)
+            # fetch failure (404 / network) leaves the UPDATE alone
+            self.assertEqual(tf.identical_relabel_result(spec, result, names, Path(tmp),
+                                                         fetch=lambda u: None), result)
+            # official sources and non-UPDATE rows are never fetched
+            def boom(url: str):
+                raise AssertionError("should not fetch")
+            official = tf.CheckResult(result.name, "Official", result.local, result.upstream, "UPDATE")
+            self.assertEqual(tf.identical_relabel_result(spec, official, names, Path(tmp), fetch=boom), official)
+            ok = tf.CheckResult(result.name, "FOSS Torrents", "1", "1", "OK")
+            self.assertEqual(tf.identical_relabel_result(spec, ok, names, Path(tmp), fetch=boom), ok)
+            # no local file for this check -> unchanged
+            self.assertEqual(tf.identical_relabel_result(spec, result, names[1:], Path(tmp), fetch=boom), result)
+
     def test_summarize_non_ok_results_waiting_only_reports_waiting(self) -> None:
         non_ok = [tf.CheckResult("B", "Official", "Build35.8", "Build37.2", "WAITING")]
 
-        summary_status, update_count, warn_count, waiting_count, unknown_count, error_count = (
+        summary_status, update_count, warn_count, waiting_count, unknown_count, error_count, _identical = (
             tf.summarize_non_ok_results(non_ok)
         )
 
@@ -1844,7 +1943,7 @@ class ParserFixtureTests(unittest.TestCase):
             tf.CheckResult("C", "Official", "1", None, "UNKNOWN"),
         ]
 
-        summary_status, update_count, warn_count, waiting_count, unknown_count, error_count = (
+        summary_status, update_count, warn_count, waiting_count, unknown_count, error_count, _identical = (
             tf.summarize_non_ok_results(non_ok)
         )
 

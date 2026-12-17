@@ -99,7 +99,8 @@ Quick filters with `--only`:
 
 Notes:
 - `--only` accepts comma-separated family/name filters. A filtered run is construction-aware: it skips the shared-URL prewarm and skips resolving dynamic families (Ubuntu series, Rocky EOL, Rescuezilla policy) that the filter excludes, so e.g. `--only arch` never touches Ubuntu/Fedora/Rocky upstreams.
-- Use `--short` to print only non-`OK` lines (`UPDATE`, `WARN`, `WAITING`, `UNKNOWN`, `ERROR`).
+- Use `--short` to print only non-`OK` lines (`UPDATE`, `IDENTICAL`, `WARN`, `WAITING`, `UNKNOWN`, `ERROR`).
+- **`IDENTICAL`** replaces `UPDATE` when FossTorrents bumps a version label without a new image. For every FossTorrents `UPDATE`, the checker downloads the new version's `.torrent` (the local filename with the version swapped, from `fosstorrents.com/files/download.php?file=…`) and compares its info hash with the local `.torrent`'s. A match means the image is byte-for-byte the same (first seen with Bazzite 45.20261216 → 45.20261217 on 2026-12-17), so there is nothing new to download or re-add in qBittorrent; the detail line names the file to swap in to clear the row. If the new `.torrent` can't be fetched or parsed, the row stays `UPDATE`. Official sources are never checked this way. The summary line counts these as `N identical`, and the run log records them as `identical`.
 - Use `--quiet` for minimal output (no progress meter; prints a one-line issue summary plus non-OK lines, or one OK summary line).
 - Use `--no-progress` to hide per-check `Checking...` and progress status lines while keeping normal output formatting.
 - Use `--json` for machine-readable output (compatible with `--short` filtering). The payload is a top-level object `{"results": [...], "removal_candidates": [...]}` — `results` is the per-check list, `removal_candidates` is the REMOVE list for torrents in your directory that should be pruned.
@@ -160,7 +161,7 @@ Notes:
 Exit codes:
 - `0`: all up to date, or only unknowns/waiting where upstream is unavailable or has no torrent yet
 - `1`: error
-- `2`: updates or warnings available
+- `2`: updates, identical relabels, or warnings available
 - `130`: interrupted (Ctrl-C)
 
 ### Freshness Stats
