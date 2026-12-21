@@ -861,7 +861,7 @@ Notes:
 - **Global npm packages:** shows `npm outdated -g`, runs `npm update -g`, then lists exactly which top-level packages were added or changed (npm's own "changed N packages" counts dependencies too). `npm outdated` exits 1 whenever anything is outdated, so that exit code is ignored, but its stderr is left visible so registry or network errors still show.
 - **Toolchains:** `rustup update`; Go in `~/.local/go`, upgraded to the latest release from go.dev with its SHA-256 checked before the old install is replaced; TeX Live (`tlmgr update --self --all`)
 - **Apps:** `claude update`, Flatpak, Snap
-- **Upstream source releases:** if `~/bin/check-source-releases.sh` exists (a local script, not in this repo), runs it to compare every package kept in `/data/source` with its upstream (ftp.gnu.org, invisible-island.net, GitHub releases, the TUHS rsync server; bash's patch level too); any `NEW: <pkg> <version> (have <old>)` line it prints is repeated at the top of the summary. Off machines without `/data/source` it just says it skipped.
+- **Upstream source releases:** if `~/bin/check-source-releases.sh` exists (a symlink to [`datadisk/check-source-releases.sh`](#data-disk-tools-datadisk)), runs it; any `NEW:` or `MISSING:` line it prints is repeated at the top of the summary. Off machines without `/data/source` it just says it skipped.
 
 Each step that fails is reported and the rest still run; the summary lists the failed steps and the script exits 1 if there were any.
 
@@ -870,6 +870,26 @@ Each step that fails is reported and the rest still run; the summary lists the f
 ```
 
 `~/bin/update.sh` is a symlink to this file, so edits here are live.
+
+## Data disk tools (`datadisk/`)
+
+Scripts for the local `/data` disk (a 6 TB VHDX under WSL) that holds mirrors and a reference source tree. They're specific to that machine.
+
+### `check-source-releases.sh`
+
+`/data/source` keeps one folder per package (glibc, gcc, gdb, binutils, bash, Emacs, the WSL kernel, V7 and 4.3BSD from TUHS, ...). The policy is to keep the latest upstream release plus every version installed or running on the machine, each as tarball + signature + unpacked tree. This script checks both halves and prints one line per finding:
+
+- `NEW: <pkg> <latest> (have <kept>)`: a newer upstream release exists. Upstream comes from a per-package rule: the ftp.gnu.org listing, another listing (byacc on invisible-island.net), the latest GitHub release (flex, WSL kernel; GitHub's "latest" excludes prereleases), or an rsync dry run against the TUHS server (V7, 4.3BSD). Version patterns only accept plain numeric releases, so `-rc`/`-beta` tarballs never count, and versions are compared with `sort -V` after the archive suffix is stripped (so 3.8 doesn't sort above 3.8.2). bash's official patches (`bash53-NNN`) are checked too.
+- `MISSING: <pkg> <version> (<where>) has no tarball in /data/source/<pkg>`: an installed or running version (`ldd`, every `gcc` including `/opt` and Linuxbrew builds, the system and Linuxbrew `ld`, `gdb`, `make`, `gawk`, `bison`, `infocmp -V`, `emacs`, bash and its patch level, `uname -r` for the WSL kernel) isn't kept. Distro suffixes are dropped and trailing `.0`s don't count (`2.46` is `binutils-2.46.0`). A version ending in a build date (`2.47.20260726`, `6.6.20251230`) counts as kept only if the kept release tarball itself reports that same date (`BFD_VERSION_DATE` in binutils' `bfd/version.h`, `NCURSES_PATCH` in ncurses' `dist.mk`, read straight out of the archive, so an unpacked tree from some other archive can't vouch for it): binutils and ncurses releases print their own date, so those builds are the exact release source, while a snapshot dated later is reported as `MISSING:` ("is a dated build; the kept binutils 2.47 reports date 20260726, not 20261115").
+- `NOTE: <pkg>: ...`: a folder with no rule, so a new folder never goes unchecked silently.
+- `<pkg> <version> is current`, and a final `installed versions kept: ...` line.
+
+It exits 1 if any upstream listing can't be fetched or parsed (with `ERROR:` lines on stderr), and exits 0 with `skipped:` where `/data/source` doesn't exist. `SOURCE_ROOT`, `TUHS_MIRROR`, `GCC_BINS` and `LD_BINS` can be overridden. `update.sh` runs it through the `~/bin` symlink. `test_check_source_releases.py` tests it offline, with a fake source tree and fake `curl`, `rsync` and toolchain commands, plus `update.sh`'s hook for it.
+
+```bash
+datadisk/check-source-releases.sh
+python3 -m unittest test_check_source_releases
+```
 
 ## My own early programs (`my-stuff/`)
 

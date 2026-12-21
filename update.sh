@@ -153,16 +153,18 @@ if has snap; then
     run_step "Snap: refresh"      sudo snap refresh
 fi
 
-# --- Upstream source releases (local ~/bin script; only where it exists) ---
-# The checker prints "NEW: <pkg> <version> (have <old>)" for watched packages
-# with a newer upstream release; those lines are repeated in the summary.
+# --- Upstream source releases (datadisk/check-source-releases.sh, via its
+# ~/bin symlink; only where it exists) ---
+# The checker prints "NEW: <pkg> <version> (have <old>)" for packages with a
+# newer upstream release and "MISSING: ..." for an installed version with no
+# kept tarball; those lines are repeated in the summary.
 notices=()
 check_source_releases() {
     local out rc=0 line
     out=$("$HOME/bin/check-source-releases.sh") || rc=$?
     [[ -n $out ]] && echo "$out"
     while IFS= read -r line; do
-        [[ $line == NEW:* ]] && notices+=("$line")
+        [[ $line == NEW:* || $line == MISSING:* ]] && notices+=("$line")
     done <<< "$out"
     return $rc
 }
