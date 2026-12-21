@@ -500,15 +500,21 @@ def main() -> int:
         print(f"OK | {total} torrents | none below [{bar}] past {args.min_age_days:g}d")
     else:
         print(f"{len(candidates)} of {total} torrents below [{bar}] (>= {min_age:g}d):")
+        rows = []
         for age_days, name, uploaded, ratio, size in candidates:
             # In --all mode the list includes torrents below the age threshold; tag
             # those as still within the grace period (low demand, but not yet old
             # enough to count against them). In normal mode every listed torrent is
             # already past the threshold, so nothing is tagged.
             tag = "  (within grace)" if (args.all and age_days < args.min_age_days) else ""
-            rstr = "  n/a" if ratio == float("inf") else f"{ratio:5.3f}"
-            print(f"  ratio {rstr} | {human_size(uploaded):>9} up / {human_size(size):>9} | "
-                  f"{age_days:6.1f}d | {name}{tag}")
+            rstr = "n/a" if ratio == float("inf") else f"{ratio:.3f}"
+            rows.append((rstr, human_size(uploaded), human_size(size),
+                         f"{age_days:.1f}d", f"{name}{tag}"))
+        # Each column is as wide as its widest entry in this report, no wider
+        # (a ratio can reach 10.000 with a high --min-ratio or --min-upload).
+        wr, wu, ws, wa = (max(len(r[i]) for r in rows) for i in range(4))
+        for rstr, up, sz, age, label in rows:
+            print(f"  ratio {rstr:>{wr}} | {up:>{wu}} up / {sz:>{ws}} | {age:>{wa}} | {label}")
     if errors:
         print(f"({errors} torrent(s) could not be read)", file=sys.stderr)
     return 0

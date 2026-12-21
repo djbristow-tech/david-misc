@@ -133,6 +133,58 @@ class SeedAuditTests(unittest.TestCase):
         self.assertIn("(within grace)", recent_line)   # 3d < 30d threshold
         self.assertNotIn("(within grace)", old_line)    # 45d -> prune-worthy
 
+    def test_human_size_changes_unit_at_powers_of_two(self) -> None:
+        self.assertEqual(tsa.human_size(0), "0 bytes")
+        self.assertEqual(tsa.human_size(1023), "1023 B")
+        self.assertEqual(tsa.human_size(1024), "1.0 KiB")
+        self.assertEqual(tsa.human_size(int(1011.1 * 1024**2)), "1011.1 MiB")
+        self.assertEqual(tsa.human_size(1024**3), "1.0 GiB")
+
+    def test_report_columns_fit_their_widest_entry(self) -> None:
+        # Every row's "|" separators line up, and no column is padded past its
+        # widest value: 1011.1 MiB (10 chars) sets the upload column, ages top out at 5.
+        for ih, up, days, name in (("1", int(982.0 * 1024**2), 37.1, b"popos"),
+                                   ("2", int(1011.1 * 1024**2), 3.9, b"bazzite"),
+                                   ("3", 0, 0.7, b"nixos")):
+            write_fastresume(self.dir, ih * 40, uploaded=up, added_time=self._days_ago(days),
+                             qbt_name=name, downloaded=int(3.4 * 1024**3))
+        argv = ["torrent_seed_audit.py", "--all", "--min-ratio", "0.5", "--backup-dir", str(self.dir)]
+        buf = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(buf):
+            self.assertEqual(tsa.main(), 0)
+        rows = [ln for ln in buf.getvalue().splitlines() if ln.startswith("  ratio ")]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(len({tuple(i for i, c in enumerate(r) if c == "|") for r in rows}), 1, rows)
+        popos = next(r for r in rows if "popos" in r)
+        self.assertEqual(popos, "  ratio 0.282 |  982.0 MiB up / 0 bytes | 37.1d | popos")  # no .torrent: size 0
+
+    def _report(self, *args: str) -> list[str]:
+        argv = ["torrent_seed_audit.py", "--backup-dir", str(self.dir), *args]
+        buf = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(buf):
+            self.assertEqual(tsa.main(), 0)
+        return buf.getvalue().splitlines()
+
+    def test_ratio_column_fits_ratios_of_ten_or_more(self) -> None:
+        # --min-ratio 20 flags a torrent at ratio 12; "12.000" must not push its
+        # row's separators past those of a "0.250" row.
+        write_fastresume(self.dir, "1" * 40, uploaded=12000, added_time=self._days_ago(40),
+                         qbt_name=b"busy", downloaded=1000)
+        write_fastresume(self.dir, "2" * 40, uploaded=250, added_time=self._days_ago(40),
+                         qbt_name=b"quiet", downloaded=1000)
+        rows = [ln for ln in self._report("--min-ratio", "20") if ln.startswith("  ratio ")]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len({tuple(i for i, c in enumerate(r) if c == "|") for r in rows}), 1, rows)
+        self.assertIn("  ratio 12.000 |", "\n".join(rows))
+        self.assertIn("  ratio  0.250 |", "\n".join(rows))
+
+    def test_nothing_flagged_prints_the_ok_summary(self) -> None:
+        write_fastresume(self.dir, "1" * 40, uploaded=5000, added_time=self._days_ago(40),
+                         qbt_name=b"busy", downloaded=1000)
+        out = self._report("--min-ratio", "0.5")
+        self.assertEqual(len(out), 1, out)
+        self.assertTrue(out[0].startswith("OK | 1 torrents | none below [ratio < 0.5]"), out)
+
     def test_min_upload_threshold_catches_trickle(self) -> None:
         # A torrent that uploaded a trivial amount (2.1 MiB, like Slackware) is NOT
         # flagged at the default (uploaded <= 0), but IS flagged once --min-upload
