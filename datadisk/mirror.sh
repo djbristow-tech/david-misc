@@ -31,7 +31,8 @@ declare -A MIRRORS=(
     [cpan]='-avP ftp.funet.fi::CPAN'
     [ctan]='-avP ftp.funet.fi::ftp/pub/TeX/tex-archive/'
     [gnu]='-avP ftp.funet.fi::ftp/pub/mirrors/ftp.gnu.org/pub/gnu/'
-    [if-archive]='-avP ftp.funet.fi::ftp/pub/mirrors/ftp.ifarchive.org/if-archive/'
+    # The archive's own rsync service; funet's copy stopped updating in Nov 2023.
+    [if-archive]='-avP rsync://rsync.ifarchive.org/if-archive/'
     [rtfm]='-avP ftp.funet.fi::ftp/pub/mirrors/rtfm.mit.edu/pub/'
     [netlib]='-avP netlib.org::netlib'
     [rfc]='-avzP ftp.rfc-editor.org::rfc-ed-all'
