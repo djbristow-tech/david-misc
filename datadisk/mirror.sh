@@ -12,8 +12,10 @@
 # /dev/disk/by-uuid link instead. Each mirror is one module into its own folder
 # with nothing nested, so --delete only ever prunes that mirror.
 #
-# Exit 0 if every mirror succeeded; 1 if any rsync failed (the rest still run)
-# or the disk check failed (the batch stops there); 2 for usage errors.
+# Exit 0 if every mirror succeeded; 1 if an rsync failed or the disk check
+# failed (either way the batch stops there, so the error stays the last thing
+# on screen; after an rsync failure it also lists the mirrors after the failed
+# one that didn't run); 2 for usage errors.
 #
 # The whole script runs from main(), which bash parses completely before it
 # starts, so editing this file during a long mirror can't change what's running.
@@ -56,7 +58,7 @@ data_disk_ok() {
 }
 
 main() {
-    local names=() name rc=0 spec
+    local names=() name i spec rc
     if (( $# == 0 )) || [[ $1 == --list ]]; then
         for name in $(printf '%s\n' "${!MIRRORS[@]}" | sort); do
             printf '%-16s %s -> %s/%s\n' "$name" "${MIRRORS[$name]}" "$MIRROR_ROOT" "$name"
@@ -71,7 +73,8 @@ main() {
     for name in "${names[@]}"; do
         [[ -n ${MIRRORS[$name]+x} ]] || { echo "${0##*/}: unknown mirror '$name'" >&2; usage; return 2; }
     done
-    for name in "${names[@]}"; do
+    for i in "${!names[@]}"; do
+        name=${names[i]}
         # Checked before every transfer, not once: a batch can run for hours,
         # and --delete into an absolute path must never land anywhere but the
         # data disk. If it's gone or changed, stop the whole batch.
@@ -82,10 +85,15 @@ main() {
         read -r -a spec <<< "${MIRRORS[$name]}"
         (( ${#names[@]} > 1 )) && echo "=== $name"
         # spec is options then the source; --delete and the destination are common.
-        rsync "${spec[@]:0:${#spec[@]}-1}" --delete "${spec[-1]}" "$MIRROR_ROOT/$name" || {
-            echo "${0##*/}: $name failed (rsync exit $?)" >&2; rc=1; }
+        rsync "${spec[@]:0:${#spec[@]}-1}" --delete "${spec[-1]}" "$MIRROR_ROOT/$name"
+        rc=$?
+        if (( rc != 0 )); then
+            echo "${0##*/}: $name failed (rsync exit $rc); stopping" >&2
+            (( i + 1 < ${#names[@]} )) && echo "${0##*/}: not run: ${names[*]:i+1}" >&2
+            return 1
+        fi
     done
-    return $rc
+    return 0
 }
 
 main "$@"; exit

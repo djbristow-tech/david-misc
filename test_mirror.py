@@ -81,13 +81,21 @@ exit 0
         for line in out.splitlines():
             self.assertRegex(line.split()[1], r"^-[a-z]*P[a-z]*$", line)
 
-    def test_several_names_run_in_turn_and_a_failure_is_reported(self):
-        rc, out, err, calls = self.run_mirror("rfc", "netlib", "rtfm", FAIL_SOURCE="netlib.org")
+    def test_several_names_run_in_turn_and_a_failure_stops_the_batch(self):
+        rc, out, err, calls = self.run_mirror("rfc", "netlib", "rtfm", "cpan", FAIL_SOURCE="netlib.org")
         self.assertEqual(rc, 1)
         self.assertEqual([c.split()[-1] for c in calls],
-                         [f"{self.root}/rfc", f"{self.root}/netlib", f"{self.root}/rtfm"])
+                         [f"{self.root}/rfc", f"{self.root}/netlib"])
         self.assertIn("=== netlib", out)
-        self.assertIn("netlib failed (rsync exit 23)", err)
+        self.assertNotIn("=== rtfm", out)
+        self.assertIn("netlib failed (rsync exit 23); stopping", err)
+        self.assertIn("not run: rtfm cpan", err)
+
+    def test_failure_of_the_last_mirror_lists_nothing_not_run(self):
+        rc, _, err, calls = self.run_mirror("rfc", "netlib", FAIL_SOURCE="netlib.org")
+        self.assertEqual((rc, len(calls)), (1, 2))
+        self.assertIn("netlib failed (rsync exit 23); stopping", err)
+        self.assertNotIn("not run", err)
 
     def test_refuses_when_data_is_not_the_data_disk(self):
         other = self.tmp / "sda"
@@ -130,12 +138,17 @@ if [ $n -eq 1 ]; then echo '{self.device}'; else echo '{other}'; fi
         self.assertEqual(calls, [])
 
     def test_all_runs_every_mirror_alphabetically(self):
-        rc, out, _, calls = self.run_mirror("--all", FAIL_SOURCE="CPAN")
-        self.assertEqual(rc, 1)
+        rc, out, _, calls = self.run_mirror("--all")
+        self.assertEqual(rc, 0)
         names = [c.split()[-1].rsplit("/", 1)[1] for c in calls]
         self.assertEqual(names, sorted(names))
         self.assertEqual(len(names), 10)
-        self.assertIn("=== rtfm", out)  # still ran after cpan failed
+
+    def test_all_stops_at_the_first_failure(self):
+        rc, out, err, calls = self.run_mirror("--all", FAIL_SOURCE="CPAN")
+        self.assertEqual(rc, 1)
+        self.assertEqual([c.split()[-1].rsplit("/", 1)[1] for c in calls], ["alpha", "cpan"])
+        self.assertIn("not run: cran ctan gnu if-archive internet-drafts netlib rfc rtfm", err)
         rc, _, err, calls = self.run_mirror("--all", "gnu")
         self.assertEqual(rc, 2)
         self.assertIn("--all takes no names", err)
