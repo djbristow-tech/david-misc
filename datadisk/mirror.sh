@@ -29,7 +29,8 @@ DATA_DEVICE=${DATA_DEVICE:-/dev/disk/by-uuid/$DATA_UUID}
 declare -A MIRRORS=(
     [alpha]='-avP ftp.funet.fi::ftp/pub/mirrors/alpha.gnu.org/gnu/'
     [cpan]='-avP ftp.funet.fi::CPAN'
-    [ctan]='-avP ftp.funet.fi::ftp/pub/TeX/tex-archive/'
+    # RIT (Rochester, NY): about 1.5x funet's speed for CTAN in a 2026-12-21 test.
+    [ctan]='-avP mirrors.rit.edu::CTAN/'
     [gnu]='-avP ftp.funet.fi::ftp/pub/mirrors/ftp.gnu.org/pub/gnu/'
     # The archive's own rsync service; funet's copy stopped updating in Nov 2023.
     [if-archive]='-avP rsync://rsync.ifarchive.org/if-archive/'

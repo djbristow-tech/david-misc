@@ -882,7 +882,8 @@ Keeps rsync mirrors of software archives in `/data/mirrors/<name>`, one upstream
 | Name | Source |
 |---|---|
 | `gnu`, `alpha` | ftp.gnu.org and alpha.gnu.org, via ftp.funet.fi |
-| `cpan`, `ctan`, `rtfm` | CPAN, CTAN and rtfm.mit.edu (Usenet FAQs), via ftp.funet.fi |
+| `cpan`, `rtfm` | CPAN and rtfm.mit.edu (Usenet FAQs), via ftp.funet.fi |
+| `ctan` | CTAN, via mirrors.rit.edu |
 | `if-archive` | the Interactive Fiction Archive's own rsync service, rsync.ifarchive.org (funet's copy stopped updating in November 2023) |
 | `cran` | CRAN's master server, source only (`bin/`, the prebuilt Windows/macOS packages, is excluded: 461 of 654 GiB) |
 | `netlib` | netlib.org |

@@ -59,7 +59,7 @@ exit 0
             "alpha": "-avP --delete ftp.funet.fi::ftp/pub/mirrors/alpha.gnu.org/gnu/",
             "cpan": "-avP --delete ftp.funet.fi::CPAN",
             "cran": "-avzP --exclude=/bin/ --delete cran.r-project.org::CRAN",
-            "ctan": "-avP --delete ftp.funet.fi::ftp/pub/TeX/tex-archive/",
+            "ctan": "-avP --delete mirrors.rit.edu::CTAN/",
             "gnu": "-avP --delete ftp.funet.fi::ftp/pub/mirrors/ftp.gnu.org/pub/gnu/",
             "if-archive": "-avP --delete rsync://rsync.ifarchive.org/if-archive/",
             "internet-drafts": "-avzP --delete rsync.ietf.org::internet-drafts",
