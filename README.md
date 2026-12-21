@@ -873,7 +873,22 @@ Each step that fails is reported and the rest still run; the summary lists the f
 
 ## Data disk tools (`datadisk/`)
 
-Scripts for the local `/data` disk (a 6 TB VHDX under WSL) that holds mirrors and a reference source tree. They're specific to that machine.
+Scripts for the local `/data` disk (a 6 TB VHDX under WSL) that holds software mirrors and a reference source tree. They're specific to that machine.
+
+### `mirror.sh`
+
+Keeps rsync mirrors of software archives in `/data/mirrors/<name>`, one upstream module per folder. `mirror.sh <name>...` runs each named mirror in turn, `mirror.sh --all` runs all of them (alphabetically; about 696 GiB upstream in total as of 2026-12-21), and `mirror.sh` on its own (or `--list`) shows them all with their sources.
+
+| Name | Source |
+|---|---|
+| `gnu`, `alpha` | ftp.gnu.org and alpha.gnu.org, via ftp.funet.fi |
+| `cpan`, `ctan`, `if-archive`, `rtfm` | CPAN, CTAN, the Interactive Fiction Archive and rtfm.mit.edu (Usenet FAQs), via ftp.funet.fi |
+| `cran` | CRAN's master server, source only (`bin/`, the prebuilt Windows/macOS packages, is excluded: 461 of 654 GiB) |
+| `netlib` | netlib.org |
+| `rfc` | ftp.rfc-editor.org (all RFCs) |
+| `internet-drafts` | rsync.ietf.org, active drafts only (rfc-editor.org no longer has this module) |
+
+Every mirror runs `rsync -avP --delete` (`-avzP` for the rfc-editor, IETF and CRAN servers). `--delete` is safe here because no mirror's folder holds another's. Before each mirror (not just once, since `--all` runs for hours) the script `cd`s into the mirror root, which mounts `/data` (a systemd automount of a VHDX attached at Windows logon), and requires the device mounted exactly at `/data` to be the data disk's UUID link (`findmnt -M /data -t ext4 -o SOURCE` `-ef` `/dev/disk/by-uuid/...`; `findmnt`/`lsblk` show no UUID for a regular user under WSL). If not, it stops the whole batch there with exit 1, so a missing or swapped disk never turns into a download onto the wrong filesystem. A failed rsync is reported and the rest still run (exit 1); an unknown name exits 2 without running anything. The script body runs from a function that bash reads completely before starting, so editing the file during a long mirror can't change what's running. `~/bin/mirror.sh` is a symlink to it. Tests: `python3 -m unittest test_mirror` (fake `rsync` and `findmnt`, offline).
 
 ### `check-source-releases.sh`
 
