@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for a newer Zoom .deb (Zoom has no apt repository)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/zoom-update-check.sh --notify

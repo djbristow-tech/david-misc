@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily check for a newer Zoom .deb
+
+[Timer]
+# Once a day; Persistent catches up at the next login if the laptop was off,
+# and the delay keeps it from running the moment the desktop starts.
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

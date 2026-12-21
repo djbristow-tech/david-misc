@@ -908,6 +908,46 @@ datadisk/check-source-releases.sh
 python3 -m unittest test_check_source_releases
 ```
 
+## Laptop tools (`laptop/`)
+
+For the Debian 13 laptop (GNOME).
+
+### `zoom-update-check.sh`
+
+Zoom publishes no apt repository for Linux, only `.deb` downloads, so `apt upgrade` never updates it. This script compares the installed `zoom` package with the version Zoom's latest-download link (`https://zoom.us/client/latest/zoom_amd64.deb`) redirects to (`https://cdn.zoom.us/prod/<version>/zoom_amd64.deb`), using HEAD requests only, and prints one line: `NEW: zoom <latest> (installed <installed>): <deb url>` or `OK: no newer Zoom release (installed <installed>)`. Requests are HTTPS-only (redirects too), and the final URL must be exactly `https://cdn.zoom.us/prod/<version>/zoom_amd64.deb` or the check fails. The installed version comes from dpkg's package state (`${db:Status-Status}`), so a held `zoom` is still checked. Versions are compared with `dpkg --compare-versions`. With `--notify` it also pops up a desktop notification when there's an update, via `gdbus` and the freedesktop notification service (the laptop has no `notify-send`); a notification that can't be shown is reported on stderr without failing. Exit 0 for NEW or OK, 1 if Zoom isn't installed or the latest version can't be worked out, 2 for usage errors.
+
+`zoom-update-check.service` and `zoom-update-check.timer` run it daily as a systemd user timer (`Persistent=true`, so a missed day runs at the next login). Install on the laptop:
+
+```
+install -D -m 755 zoom-update-check.sh ~/.local/bin/zoom-update-check.sh
+install -D -m 644 -t ~/.config/systemd/user zoom-update-check.service zoom-update-check.timer
+systemctl --user daemon-reload
+systemctl --user enable --now zoom-update-check.timer
+```
+
+To update after a NEW: download the `.deb` from the URL shown, check its signature as in [Zoom's Linux package verification guide](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0063726), and `sudo apt install ./zoom_amd64.deb`. Slack doesn't need this: it has an apt repository at packagecloud.io, which its `.deb` sets up through `/etc/cron.daily/slack` (it writes `/etc/apt/sources.list.d/slack.list` once, controlled by `repo_add_once` in `/etc/default/slack`, and rewrites the signing key to `/etc/apt/trusted.gpg.d/slack-desktop.gpg` every day). On Debian 13 that key copy fails: it's self-certified with SHA-1, and when tested on its own on 2026-12-21, apt's `sqv` rejected it ("Signing key on DB085A08CA13B8ACB917E0F6D938EC0D038651BD is not bound ... SHA1 is not considered secure"). packagecloud's current copy of the same key, from `https://packagecloud.io/slacktechnologies/slack/gpgkey`, is certified with SHA-512 and verifies the repository.
+
+Recommended setup: scope that key to Slack's repository, so no other source can use it. First check that `/etc/default/slack` contains `repo_add_once="false"` (Slack's cron script sets it after adding the repository the first time); if it says `"true"`, the script would recreate `slack.list` the next day. Then check that the downloaded key's fingerprint is `DB08 5A08 CA13 B8AC B917  E0F6 D938 EC0D 0386 51BD` (`gpg --show-keys`), and:
+
+```
+sudo install -D -m 644 slack-packagecloud.asc /etc/apt/keyrings/slack-packagecloud.asc
+sudo rm /etc/apt/sources.list.d/slack.list
+sudo tee /etc/apt/sources.list.d/slack.sources <<'END'
+Types: deb
+URIs: https://packagecloud.io/slacktechnologies/slack/debian/
+Suites: jessie
+Components: main
+Signed-By: /etc/apt/keyrings/slack-packagecloud.asc
+END
+sudo apt update
+```
+
+If you'd used the `trusted.gpg.d` workaround below, then once that `apt update` succeeds, remove the global copy (`sudo rm /etc/apt/trusted.gpg.d/slack-packagecloud.asc`) and run `sudo apt update` again to confirm the scoped source still verifies on its own.
+
+It has to be a separate `slack.sources` file, not a `[signed-by=...]` option in `slack.list`: the cron script rewrites `slack.list` back to its plain `deb` line whenever the active line differs. With `slack.list` gone and `repo_add_once="false"`, the script leaves the repository alone. If a future Slack package ever recreates `slack.list`, delete it again (apt will complain that the repository is configured twice).
+
+The laptop uses this setup (since 2026-12-21). A quicker workaround, putting the SHA-512 copy in `/etc/apt/trusted.gpg.d/` next to the cron's copy and leaving `slack.list` alone, also works, but anything in `trusted.gpg.d` is trusted for every repository that has no `Signed-By`, not just Slack's. (The cron still writes its own `slack-desktop.gpg` there daily; it was rejected by `sqv` when tested alone, but a later Slack package could replace it with a copy that isn't.) Tests: `python3 -m unittest test_zoom_update_check` (fake `curl`, `dpkg-query` and `gdbus`; needs the real `dpkg`).
+
 ## My own early programs (`my-stuff/`)
 
 Programs I wrote myself years ago in Python 2, mostly with pygame, now ported to Python 3. The originals were committed unchanged first, and each port is its own commit, so `git log -p my-stuff/` shows exactly what changed. The ports keep the original code and style; `pyproject.toml` lists the ruff style rules they're exempt from. `test_my_stuff.py` runs each one: the pygame programs headless, either until the picture is finished or for a few seconds.
