@@ -153,8 +153,29 @@ if has snap; then
     run_step "Snap: refresh"      sudo snap refresh
 fi
 
+# --- Upstream source releases (local ~/bin script; only where it exists) ---
+# The checker prints "NEW: <pkg> <version> (have <old>)" for watched packages
+# with a newer upstream release; those lines are repeated in the summary.
+notices=()
+check_source_releases() {
+    local out rc=0 line
+    out=$("$HOME/bin/check-source-releases.sh") || rc=$?
+    [[ -n $out ]] && echo "$out"
+    while IFS= read -r line; do
+        [[ $line == NEW:* ]] && notices+=("$line")
+    done <<< "$out"
+    return $rc
+}
+
+if [[ -x $HOME/bin/check-source-releases.sh ]]; then
+    run_step "Source releases: check" check_source_releases
+fi
+
 # --- Summary ---
 echo ""
+for n in "${notices[@]}"; do
+    info "$n"
+done
 if (( ${#failed[@]} == 0 )); then
     ok "All updates completed successfully."
 else

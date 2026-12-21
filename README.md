@@ -861,6 +861,7 @@ Notes:
 - **Global npm packages:** shows `npm outdated -g`, runs `npm update -g`, then lists exactly which top-level packages were added or changed (npm's own "changed N packages" counts dependencies too). `npm outdated` exits 1 whenever anything is outdated, so that exit code is ignored, but its stderr is left visible so registry or network errors still show.
 - **Toolchains:** `rustup update`; Go in `~/.local/go`, upgraded to the latest release from go.dev with its SHA-256 checked before the old install is replaced; TeX Live (`tlmgr update --self --all`)
 - **Apps:** `claude update`, Flatpak, Snap
+- **Upstream source releases:** if `~/bin/check-source-releases.sh` exists (a local script, not in this repo), runs it to compare every package kept in `/data/source` with its upstream (ftp.gnu.org, invisible-island.net, GitHub releases, the TUHS rsync server; bash's patch level too); any `NEW: <pkg> <version> (have <old>)` line it prints is repeated at the top of the summary. Off machines without `/data/source` it just says it skipped.
 
 Each step that fails is reported and the rest still run; the summary lists the failed steps and the script exits 1 if there were any.
 
@@ -868,7 +869,7 @@ Each step that fails is reported and the rest still run; the summary lists the f
 ./update.sh
 ```
 
-The working copy lives in `~/bin/update.sh`; this repo keeps a copy of it.
+`~/bin/update.sh` is a symlink to this file, so edits here are live.
 
 ## My own early programs (`my-stuff/`)
 
