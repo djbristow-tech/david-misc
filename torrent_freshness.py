@@ -338,6 +338,7 @@ MAGEIA_EOL_UTC_BY_CYCLE_FALLBACK: dict[str, datetime] = {
 }
 LINUXMINT_EOL_UTC_BY_CYCLE_FALLBACK: dict[str, datetime] = {
     "22.3": datetime(2029, 4, 30, tzinfo=timezone.utc),
+    "27": datetime(2031, 4, 30, tzinfo=timezone.utc),
 }
 MXLINUX_EOL_UTC_BY_CYCLE_FALLBACK: dict[str, datetime] = {
     "25": datetime(2030, 6, 30, tzinfo=timezone.utc),
@@ -354,7 +355,7 @@ LIFECYCLE_EOL_SOURCES: tuple[tuple[str, str, str, dict[str, datetime]], ...] = (
     ("proxmox mail gateway", r"^(\d+)", LIFECYCLE_PROXMOX_MG_URL, PROXMOX_MG_EOL_UTC_BY_CYCLE_FALLBACK),
     ("alpine", r"^(\d+\.\d+)", LIFECYCLE_ALPINE_URL, ALPINE_EOL_UTC_BY_CYCLE_FALLBACK),
     ("mageia", r"^(\d+)", LIFECYCLE_MAGEIA_URL, MAGEIA_EOL_UTC_BY_CYCLE_FALLBACK),
-    ("linux mint", r"^(\d+\.\d+)", LIFECYCLE_LINUXMINT_URL, LINUXMINT_EOL_UTC_BY_CYCLE_FALLBACK),
+    ("linux mint", r"^(\d+(?:\.\d+)?)", LIFECYCLE_LINUXMINT_URL, LINUXMINT_EOL_UTC_BY_CYCLE_FALLBACK),
     ("mx linux", r"^(\d+)", LIFECYCLE_MXLINUX_URL, MXLINUX_EOL_UTC_BY_CYCLE_FALLBACK),
     ("antix", r"^(\d+)", LIFECYCLE_ANTIX_URL, ANTIX_EOL_UTC_BY_CYCLE_FALLBACK),
     ("netbsd", r"^(\d+)", LIFECYCLE_NETBSD_URL, NETBSD_EOL_UTC_BY_CYCLE_FALLBACK),
@@ -366,7 +367,7 @@ LIFECYCLE_EOL_SOURCES: tuple[tuple[str, str, str, dict[str, datetime]], ...] = (
 LIFECYCLE_FEED_FILENAME_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"^alpine-standard-(\d+\.\d+)\.\d+-x86_64\.iso\.torrent$", "Alpine Standard x86_64"),
     (r"^Mageia-(\d+)-x86_64\.torrent$", "Mageia x86_64"),
-    (r"^linuxmint-(\d+\.\d+)-(?:cinnamon|mate|xfce)-64bit\.iso\.torrent$", "Linux Mint"),
+    (r"^linuxmint-(\d+(?:\.\d+)?)-(?:cinnamon|mate|xfce)-64bit\.iso\.torrent$", "Linux Mint"),
     (r"^MX-(\d+\.\d+)_[A-Za-z0-9_]+_x64\.iso\.torrent$", "MX Linux"),
     (r"^antiX-(\d+\.\d+(?:\.\d+)?)_x64-full\.iso\.torrent$", "antiX Full x64"),
     (r"^NetBSD-(\d+\.\d+(?:\.\d+)?)-(?:amd64|x86_64)[A-Za-z0-9._-]*\.(?:iso|img|img\.gz)(?:\.xz)?\.torrent$", "NetBSD amd64 ISO"),
@@ -3565,7 +3566,8 @@ def linuxmint_upstream_editions() -> dict[str, str]:
                 stable_index = fetch_text_cached(mirror, retries=0, timeout=timeout)
             except (RuntimeError, UpstreamUnavailable):
                 continue
-            series = re.findall(r'href="(\d+\.\d+)/"', stable_index)
+            # Mint 27 (2026-12-18) is a bare "27/", like 22.0 was "22/".
+            series = re.findall(r'href="(\d+(?:\.\d+)?)/"', stable_index)
             if not series:
                 continue
             latest_series = max(series, key=date_key)
@@ -4468,7 +4470,7 @@ def make_checks(
     checks.extend(
         CheckSpec(
             f"Linux Mint {label}",
-            lambda fns, e=edition: latest_local_match(fns, rf"^linuxmint-(\d+\.\d+)-{re.escape(e)}-64bit\.iso\.torrent$", numeric_key),
+            lambda fns, e=edition: latest_local_match(fns, rf"^linuxmint-(\d+(?:\.\d+)?)-{re.escape(e)}-64bit\.iso\.torrent$", numeric_key),
             tagged_upstream(LINUXMINT_STABLE_MIRRORS[0], lambda e=edition: linuxmint_upstream_for_edition(e)),
             numeric_key,
         )

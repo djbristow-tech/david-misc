@@ -2530,6 +2530,22 @@ class LinuxMintPrimaryTimeoutTests(unittest.TestCase):
         self.assertEqual(calls[0][2], tf.LINUXMINT_PRIMARY_TIMEOUT_SECONDS)
         self.assertIsNone(calls[1][2])
 
+    def test_bare_major_series_is_newest(self) -> None:
+        # Mint 27 (2026-12-18) shipped as "27/", alongside "22/" (22.0) and 22.3.
+        def fake(url, retries=None, timeout=None, **_kw):
+            if url == tf.LINUXMINT_STABLE_MIRRORS[0]:
+                return '<a href="22.3/">22.3/</a><a href="22/">22/</a><a href="27/">27/</a>'
+            self.assertEqual(url, f"{tf.LINUXMINT_STABLE_MIRRORS[0]}27/")
+            return "linuxmint-27-cinnamon-64bit.iso linuxmint-27-mate-64bit.iso linuxmint-27-xfce-64bit.iso"
+        with mock.patch.object(tf, "fetch_text_cached", side_effect=fake):
+            editions = tf.linuxmint_upstream_editions()
+        self.assertEqual(editions, {"cinnamon": "27", "mate": "27", "xfce": "27"})
+
+    def test_local_bare_major_filename_matches(self) -> None:
+        check = next(c for c in tf.make_checks([], resolve_ubuntu_series=False) if c.name == "Linux Mint Cinnamon")
+        fns = ["linuxmint-22.3-cinnamon-64bit.iso.torrent", "linuxmint-27-cinnamon-64bit.iso.torrent"]
+        self.assertEqual(check.local_get(fns), "27")
+
     def test_prewarm_warms_through_resolver_so_workers_hit_memo(self) -> None:
         calls: list = []
         with mock.patch.object(tf, "fetch_text_cached", side_effect=self._fake_fetch(calls)), \
@@ -3268,6 +3284,8 @@ class CollectRemovalCandidatesTests(unittest.TestCase):
              self._utc(2028, 3, 1), self._utc(2028, 5, 1), "Mageia"),
             ("linuxmint-22.3-cinnamon-64bit.iso.torrent",
              self._utc(2029, 4, 1), self._utc(2029, 6, 1), "Linux Mint"),
+            ("linuxmint-27-cinnamon-64bit.iso.torrent",
+             self._utc(2031, 4, 1), self._utc(2031, 6, 1), "Linux Mint"),
             ("MX-25.3_Xfce_ahs_x64.iso.torrent",
              self._utc(2030, 6, 1), self._utc(2030, 8, 1), "MX Linux"),
             ("antiX-26.1_x64-full.iso.torrent",
