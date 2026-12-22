@@ -38,8 +38,8 @@ declare -A MIRRORS=(
     [if-archive]='-avP rsync://rsync.ifarchive.org/if-archive/'
     [rtfm]='-avP ftp.funet.fi::ftp/pub/mirrors/rtfm.mit.edu/pub/'
     # The server lists its top directory as mode 0644. Copied as is, that leaves
-    # a folder rsync can't enter (exit 3), so give the owner rwx on directories.
-    [netlib]='-avP --chmod=Du+rwx netlib.org::netlib'
+    # a folder rsync can't enter (exit 3), so make every directory 775.
+    [netlib]='-avP --chmod=D775 netlib.org::netlib'
     [rfc]='-avzP ftp.rfc-editor.org::rfc-ed-all'
     # Active drafts only; expired ones drop out. rfc-editor.org no longer has
     # an internet-drafts module (2026-12-20).
