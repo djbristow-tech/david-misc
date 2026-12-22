@@ -111,7 +111,7 @@ update_pending() {
 }
 
 main() {
-    local names=() name i spec rc list dest waited resume='' status=0
+    local names=() name i spec rc list dest resume='' status=0
     if (( $# == 0 )) || [[ $1 == --list ]]; then
         for name in $(printf '%s\n' "${!MIRRORS[@]}" | sort); do
             printf '%-16s %s -> %s/%s\n' "$name" "${MIRRORS[$name]}" "$MIRROR_ROOT" "$name"
@@ -162,19 +162,23 @@ main() {
             echo "${0##*/}: can't open $dest; stopping" >&2
             return 1
         fi
-        waited=
         flock -n 7; rc=$?
         if (( rc == 1 )); then
             echo "${0##*/}: another run is updating $name; waiting for it"
-            waited=1
             flock 7; rc=$?
         fi
         (( rc == 0 )) || { echo "${0##*/}: can't lock $dest; stopping" >&2; return 1; }
         # Another run that finished this mirror has taken it off the list.
         update_pending add "$name" ||
             { echo "${0##*/}: can't update $STATE_FILE; stopping before $name" >&2; return 1; }
-        # The wait can be hours, so check the disk again after one.
-        [[ -z $waited ]] || require_data_disk "$name" || return 1
+        # Either lock may have been waited for, so check again right before the
+        # transfer: the disk, and that $dest is still the folder locked on fd 7
+        # (one renamed and recreated meanwhile wouldn't be covered by the lock).
+        require_data_disk "$name" || return 1
+        if ! [[ $dest -ef /dev/fd/7 ]]; then
+            echo "${0##*/}: $dest was replaced while locking it; stopping" >&2
+            return 1
+        fi
         read -r -a spec <<< "${MIRRORS[$name]}"
         (( ${#names[@]} > 1 )) && echo "=== $name"
         # spec is options then the source; --delete and the destination are common.

@@ -112,21 +112,27 @@ exit 0
                 self.assertEqual(calls, [])
 
     def test_device_rechecked_before_each_mirror(self):
-        # The data disk for the first check, a different device after that:
-        # only the first mirror runs and the batch stops with 1.
+        # Each mirror is checked twice, before its folder is locked and right
+        # before rsync. The data disk for the first good_checks checks, a
+        # different device after that: the batch stops there with 1.
         other = self.tmp / "sda"
         other.write_text("")
         count = self.tmp / "findmnt-count"
-        self.write("findmnt", f"""#!/bin/sh
+        rfc = f"-avzP --delete ftp.rfc-editor.org::rfc-ed-all {self.root}/rfc"
+        for good_checks, stopped_at, expected in ((1, "rfc", []), (2, "netlib", [rfc]),
+                                                  (3, "netlib", [rfc])):
+            with self.subTest(good_checks=good_checks):
+                count.unlink(missing_ok=True)
+                self.calls.unlink(missing_ok=True)
+                self.write("findmnt", f"""#!/bin/sh
 n=$(cat "{count}" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "{count}"
-if [ $n -eq 1 ]; then echo '{self.device}'; else echo '{other}'; fi
+if [ $n -le {good_checks} ]; then echo '{self.device}'; else echo '{other}'; fi
 """)
-        rc, out, err, calls = self.run_mirror("rfc", "netlib", "rtfm")
-        self.assertEqual(rc, 1)
-        self.assertEqual(calls, [f"-avzP --delete ftp.rfc-editor.org::rfc-ed-all {self.root}/rfc"])
-        self.assertIn("not mirroring netlib or anything after it", err)
-        self.assertNotIn("=== rtfm", out)
-        self.assertEqual(count.read_text().strip(), "2")
+                rc, out, err, calls = self.run_mirror("rfc", "netlib", "rtfm")
+                self.assertEqual((rc, calls), (1, expected))
+                self.assertIn(f"not mirroring {stopped_at} or anything after it", err)
+                self.assertNotIn("=== rtfm", out)
+                self.assertEqual(count.read_text().strip(), str(good_checks + 1))
 
     def test_refuses_when_mirror_root_is_missing(self):
         rc, _, err, calls = self.run_mirror("gnu", MIRROR_ROOT=str(self.tmp / "nope"))
@@ -284,6 +290,15 @@ while [ ! -e {release} ]; do sleep 0.02; done
 
     def test_disk_is_checked_again_after_waiting(self):
         self.assertEqual(self.overlap(self.state, lambda: self.mount_device("")), ([0, 1], 1))
+        self.assertEqual(self.state.read_text().split(), ["gnu"])
+
+    def test_folder_replaced_while_waiting(self):
+        def replace():
+            (self.root / "gnu").rename(self.root / "gnu-old")
+            (self.root / "gnu").mkdir()
+
+        self.assertEqual(self.overlap(self.state, replace), ([0, 1], 1))
+        self.assertIn("was replaced while locking it", (self.tmp / "out2").read_text())
         self.assertEqual(self.state.read_text().split(), ["gnu"])
 
     @unittest.skipIf(os.geteuid() == 0, "root can read anything")
