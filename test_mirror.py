@@ -10,6 +10,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import time
 import tempfile
 import unittest
 
@@ -231,6 +232,86 @@ if [ $n -eq 1 ]; then echo '{self.device}'; else echo '{other}'; fi
         rc, _, err, calls = self.run_mirror("--resume", "gnu")
         self.assertEqual((rc, calls), (2, []))
         self.assertIn("--resume takes no names", err)
+
+    def test_two_runs_of_the_same_mirror_take_turns(self):
+        # The first rsync waits for "release" and succeeds; the second fails.
+        release = self.tmp / "release"
+        self.write("rsync", f"""#!/bin/sh
+echo "$@" >> {self.calls}
+[ -e {release} ] && exit 12
+while [ ! -e {release} ]; do sleep 0.02; done
+""")
+        env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",
+               "MIRROR_ROOT": str(self.root), "DATA_DEVICE": str(self.device),
+               "MIRROR_STATE": str(self.state)}
+        outs = [self.tmp / "out1", self.tmp / "out2"]
+        runs = []
+
+        def start(out):
+            with open(out, "w") as stream:
+                runs.append(subprocess.Popen([str(MIRROR), "gnu"], env=env,
+                                             stdout=stream, stderr=subprocess.STDOUT))
+
+        def wait_until(condition):
+            deadline = time.monotonic() + 10
+            while not condition():
+                self.assertLess(time.monotonic(), deadline, "timed out")
+                time.sleep(0.02)
+
+        try:
+            start(outs[0])
+            wait_until(self.calls.exists)
+            start(outs[1])
+            wait_until(lambda: "another run is updating gnu" in outs[1].read_text())
+            self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        finally:
+            release.touch()
+            codes = [run.wait(timeout=10) for run in runs]
+        self.assertEqual(codes, [0, 1])
+        self.assertEqual(len(self.calls.read_text().splitlines()), 2)
+        self.assertEqual(self.state.read_text().split(), ["gnu"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read anything")
+    def test_unreadable_list_is_an_error_and_is_left_alone(self):
+        self.run_mirror("gnu", "rfc", FAIL_SOURCE="ftp.gnu.org")
+        self.calls.unlink()
+        self.state.chmod(0)
+        for arg in ("--resume", "netlib"):
+            rc, out, err, calls = self.run_mirror(arg)
+            self.assertEqual((rc, calls), (1, []), arg)
+            self.assertNotIn("nothing to resume", out)
+            self.assertIn(str(self.state), err)
+        self.state.chmod(0o600)
+        self.assertEqual(self.state.read_text().split(), ["gnu", "rfc"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    def test_failure_to_take_a_mirror_off_the_list(self):
+        self.write("rsync", f"#!/bin/sh\nchmod 500 {self.state.parent}\n")
+        try:
+            rc, _, err, _ = self.run_mirror("rfc")
+        finally:
+            self.state.parent.chmod(0o700)
+        self.assertEqual(rc, 1)
+        self.assertIn("rfc succeeded but is still in", err)
+        self.assertEqual(self.state.read_text().split(), ["rfc"])
+
+    def test_no_transfer_without_the_locks(self):
+        (self.tmp / "file").write_text("")
+        rc, _, _, calls = self.run_mirror("rfc", MIRROR_STATE=str(self.tmp / "file" / "pending"))
+        self.assertEqual((rc, calls), (1, []))
+        for lock in ("running", "lock", "rfc.lock"):
+            blocked = pathlib.Path(f"{self.state}.{lock}")
+            blocked.mkdir(parents=True)     # can't be opened for writing
+            rc, _, _, calls = self.run_mirror("rfc")
+            self.assertEqual((rc, calls), (1, []), lock)
+            blocked.rmdir()
+
+    def test_relative_state_path(self):
+        state = os.path.relpath(self.state)
+        self.run_mirror("gnu", FAIL_SOURCE="ftp.gnu.org", MIRROR_STATE=state)
+        self.assertEqual(self.state.read_text().split(), ["gnu"])
+        self.assertEqual(self.run_mirror("--resume", MIRROR_STATE=state)[0], 0)
+        self.assertEqual(self.state.read_text(), "")
 
 
 if __name__ == "__main__":

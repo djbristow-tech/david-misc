@@ -17,13 +17,14 @@
 # starts, and each mirror comes off the list when its rsync succeeds. So the
 # list survives a failed rsync, Ctrl-C, a closed terminal or a reboot. Each run
 # holds a shared lock; --resume needs it exclusively to start, so it can't pick
-# up mirrors another run is still working on.
+# up mirrors another run is still working on. Runs may overlap, but each mirror
+# has its own lock: a run that reaches a mirror another run is updating waits.
 #
 # Exit 0 if every mirror succeeded; 1 if an rsync failed or the disk check
 # failed (either way the batch stops there, so the error stays the last thing
 # on screen; after an rsync failure it also lists the mirrors after the failed
-# one that didn't run), or if --resume found another run active; 2 for usage
-# errors.
+# one that didn't run), if --resume found another run active, or if the pending
+# list or a lock couldn't be read or written; 2 for usage errors.
 #
 # The whole script runs from main(), which bash parses completely before it
 # starts, so editing this file during a long mirror can't change what's running.
@@ -33,6 +34,7 @@ set -uo pipefail
 MIRROR_ROOT=${MIRROR_ROOT:-/data/mirrors}
 DATA_MOUNT=${DATA_MOUNT:-/data}
 STATE_FILE=${MIRROR_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/mirror.sh/pending}
+[[ $STATE_FILE == /* ]] || STATE_FILE=$PWD/$STATE_FILE     # the script changes directory
 DATA_UUID=9b598cd3-8791-4059-97ad-2ba9f6f930d7
 DATA_DEVICE=${DATA_DEVICE:-/dev/disk/by-uuid/$DATA_UUID}
 
@@ -68,33 +70,39 @@ data_disk_ok() {
         [[ "$(findmnt -n -M "$DATA_MOUNT" -t ext4 -o SOURCE)" -ef "$DATA_DEVICE" ]]
 }
 
-# The pending list, one known mirror per line, sorted.
+# The pending list, one known mirror per line, sorted. No file means an empty
+# list; a file that can't be read is an error, never an empty list.
 pending() {
-    local name
-    [[ -f $STATE_FILE ]] || return 0
+    local text name
+    [[ -e $STATE_FILE || -L $STATE_FILE ]] || return 0
+    text=$(cat -- "$STATE_FILE") || return 1
     while read -r name; do
-        [[ -n $name && -n ${MIRRORS[$name]+x} ]] && echo "$name"
-    done < "$STATE_FILE" | sort -u
+        if [[ -n $name && -n ${MIRRORS[$name]+x} ]]; then echo "$name"; fi
+    done <<< "$text" | sort -u
 }
 
 # update_pending add|remove <name>...: rewrite the list in one step (rename),
-# under a lock so that two runs can't lose each other's changes.
+# under a lock so that two runs can't lose each other's changes. On any failure
+# the old list stays as it was and the result is nonzero.
 update_pending() {
     local action=$1; shift
     (
-        flock 8 &&
+        flock 8 || exit 1
+        list=$(pending) || exit 1
         if [[ $action == add ]]; then
-            { pending; printf '%s\n' "$@"; } | sort -u
+            list=$(printf '%s\n' "$list" "$@" | sed '/^$/d' | sort -u) || exit 1
         else
-            pending | grep -vxF -f <(printf '%s\n' "$@")
-            true
-        fi > "$STATE_FILE.new" && mv -f "$STATE_FILE.new" "$STATE_FILE"
-    ) 8> "$STATE_FILE.lock" ||
-        echo "${0##*/}: warning: can't update $STATE_FILE; --resume won't be accurate" >&2
+            for name; do
+                list=$(sed "/^$name\$/d" <<< "$list") || exit 1
+            done
+        fi
+        printf '%s' "${list:+$list$'\n'}" > "$STATE_FILE.new" &&
+            mv -f -- "$STATE_FILE.new" "$STATE_FILE"
+    ) 8> "$STATE_FILE.lock"
 }
 
 main() {
-    local names=() name i spec rc resume=
+    local names=() name i spec rc list resume='' status=0
     if (( $# == 0 )) || [[ $1 == --list ]]; then
         for name in $(printf '%s\n' "${!MIRRORS[@]}" | sort); do
             printf '%-16s %s -> %s/%s\n' "$name" "${MIRRORS[$name]}" "$MIRROR_ROOT" "$name"
@@ -112,19 +120,39 @@ main() {
     for name in "${names[@]}"; do
         [[ -n ${MIRRORS[$name]+x} ]] || { echo "${0##*/}: unknown mirror '$name'" >&2; usage; return 2; }
     done
-    mkdir -p "${STATE_FILE%/*}"
+    mkdir -p "${STATE_FILE%/*}" || return 1
     # fd 9 stays open (rsync inherits it), so the lock lasts as long as the run.
-    exec 9> "$STATE_FILE.running"
+    exec 9> "$STATE_FILE.running" || return 1
     if [[ $resume ]]; then
-        flock -n -x 9 || { echo "${0##*/}: another mirror.sh is still running; not resuming" >&2; return 1; }
-        mapfile -t names < <(pending)
-        (( ${#names[@]} )) || { echo "${0##*/}: nothing to resume"; return 0; }
+        flock -n -x 9; rc=$?
+        if (( rc == 1 )); then
+            echo "${0##*/}: another mirror.sh is still running; not resuming" >&2
+            return 1
+        elif (( rc != 0 )); then
+            echo "${0##*/}: can't lock $STATE_FILE.running" >&2
+            return 1
+        fi
+        list=$(pending) || { echo "${0##*/}: can't read $STATE_FILE; not resuming" >&2; return 1; }
+        [[ $list ]] || { echo "${0##*/}: nothing to resume"; return 0; }
+        mapfile -t names <<< "$list"
         echo "${0##*/}: resuming: ${names[*]}"
     fi
-    flock -s 9
-    update_pending add "${names[@]}"
+    flock -s 9 || { echo "${0##*/}: can't lock $STATE_FILE.running" >&2; return 1; }
+    update_pending add "${names[@]}" ||
+        { echo "${0##*/}: can't update $STATE_FILE; nothing run" >&2; return 1; }
     for i in "${!names[@]}"; do
         name=${names[i]}
+        # One run at a time per mirror. fd 7 is this mirror's lock.
+        exec 7> "$STATE_FILE.$name.lock" || return 1
+        flock -n 7; rc=$?
+        if (( rc == 1 )); then
+            echo "${0##*/}: another run is updating $name; waiting for it"
+            flock 7; rc=$?
+        fi
+        (( rc == 0 )) || { echo "${0##*/}: can't lock $STATE_FILE.$name.lock; stopping" >&2; return 1; }
+        # Another run that finished this mirror has taken it off the list.
+        update_pending add "$name" ||
+            { echo "${0##*/}: can't update $STATE_FILE; stopping before $name" >&2; return 1; }
         # Checked before every transfer, not once: a batch can run for hours,
         # and --delete into an absolute path must never land anywhere but the
         # data disk. If it's gone or changed, stop the whole batch.
@@ -143,9 +171,13 @@ main() {
             echo "${0##*/}: to continue: ${0##*/} --resume" >&2
             return 1
         fi
-        update_pending remove "$name"
+        update_pending remove "$name" || {
+            echo "${0##*/}: warning: $name succeeded but is still in $STATE_FILE" >&2
+            status=1
+        }
+        exec 7>&-
     done
-    return 0
+    return "$status"
 }
 
 main "$@"; exit
