@@ -5,6 +5,7 @@
 #   mirror.sh --all         run every mirror in turn (alphabetical order)
 #   mirror.sh --resume      run whatever earlier runs started but didn't finish
 #   mirror.sh               show the mirrors and their sources (also --list)
+#   mirror.sh --help        explain the options (also -h)
 #
 # /data is a VHDX attached at Windows logon (systemd automount). Before each
 # transfer, cd into the mirror root (which triggers the mount) and require that
@@ -64,8 +65,26 @@ declare -A MIRRORS=(
 )
 
 usage() {
-    echo "usage: ${0##*/} <name>... | --all | --resume | --list" >&2
+    echo "usage: ${0##*/} <name>... | --all | --resume | --list | --help" >&2
     echo "mirrors: $(printf '%s\n' "${!MIRRORS[@]}" | sort | tr '\n' ' ')" >&2
+}
+
+show_help() {
+    cat <<EOF
+usage: ${0##*/} <name>... | --all | --resume | --list | --help
+
+Keep rsync mirrors of software archives in $MIRROR_ROOT/<name>.
+
+  <name>...    run each named mirror in turn
+  --all        run every mirror in turn (alphabetical order)
+  --resume     run whatever earlier runs started but didn't finish
+  --list       show the mirrors and their sources (also with no arguments)
+  -h, --help   show this help
+
+A batch stops at the first mirror that fails; --resume continues from there.
+
+mirrors: $(printf '%s\n' "${!MIRRORS[@]}" | sort | paste -sd ' ')
+EOF
 }
 
 data_disk_ok() {
@@ -116,6 +135,9 @@ main() {
         for name in $(printf '%s\n' "${!MIRRORS[@]}" | sort); do
             printf '%-16s %s -> %s/%s\n' "$name" "${MIRRORS[$name]}" "$MIRROR_ROOT" "$name"
         done
+        return 0
+    elif [[ $1 == -h || $1 == --help ]]; then
+        show_help
         return 0
     elif [[ $1 == --all ]]; then
         (( $# == 1 )) || { echo "${0##*/}: --all takes no names" >&2; usage; return 2; }

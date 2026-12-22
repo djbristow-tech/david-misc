@@ -139,6 +139,15 @@ if [ $n -le {good_checks} ]; then echo '{self.device}'; else echo '{other}'; fi
         self.assertEqual(rc, 1)
         self.assertEqual(calls, [])
 
+    def test_help(self):
+        self.mount_device("")       # works without the data disk
+        for arg in ("--help", "-h"):
+            rc, out, err, calls = self.run_mirror(arg)
+            self.assertEqual((rc, err, calls), (0, "", []), arg)
+            for text in ("<name>...", "--all", "--resume", "--list", "--help", "netlib"):
+                self.assertIn(text, out)
+        self.assertFalse(self.state.parent.exists())
+
     def test_no_arguments_lists_the_mirrors(self):
         rc, out, _, calls = self.run_mirror()
         self.assertEqual(rc, 0)
