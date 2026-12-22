@@ -81,7 +81,8 @@ Keep rsync mirrors of software archives in $MIRROR_ROOT/<name>.
   --list       show the mirrors and their sources (also with no arguments)
   -h, --help   show this help
 
-A batch stops at the first mirror that fails; --resume continues from there.
+A batch stops at the first mirror that fails. --resume runs pending mirrors in
+alphabetical order, including any left over from earlier runs.
 
 mirrors: $(printf '%s\n' "${!MIRRORS[@]}" | sort | paste -sd ' ')
 EOF
