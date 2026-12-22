@@ -5,6 +5,7 @@ rsync and findmnt are fakes on PATH: rsync records its arguments (and can be
 told to fail), and findmnt prints a chosen "device", which the script compares
 with DATA_DEVICE using -ef. Nothing touches the network or /data.
 """
+import fcntl
 import os
 import pathlib
 import shutil
@@ -24,6 +25,7 @@ class MirrorTest(unittest.TestCase):
         self.device = self.tmp / "sde"          # stands in for /dev/sde
         self.device.write_text("")
         self.calls = self.tmp / "calls"
+        self.state = self.tmp / "state" / "pending"
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         self.write("rsync", f"""#!/bin/sh
@@ -48,7 +50,7 @@ exit 0
     def run_mirror(self, *args, **env):
         full_env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",
                     "MIRROR_ROOT": str(self.root), "DATA_DEVICE": str(self.device),
-                    "FAIL_SOURCE": "", **env}
+                    "MIRROR_STATE": str(self.state), "FAIL_SOURCE": "", **env}
         proc = subprocess.run([str(MIRROR), *args], env=full_env, capture_output=True,
                               text=True, timeout=30)
         calls = self.calls.read_text().splitlines() if self.calls.exists() else []
@@ -164,9 +166,71 @@ if [ $n -eq 1 ]; then echo '{self.device}'; else echo '{other}'; fi
         proc = subprocess.run(
             [str(MIRROR), "rfc"], cwd=self.tmp, capture_output=True, text=True, timeout=30,
             env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",
-                 "MIRROR_ROOT": str(self.root), "DATA_DEVICE": str(self.device), "FAIL_SOURCE": ""})
+                 "MIRROR_ROOT": str(self.root), "DATA_DEVICE": str(self.device),
+                 "MIRROR_STATE": str(self.state), "FAIL_SOURCE": ""})
         self.assertEqual(proc.returncode, 0)
         self.assertTrue(self.calls.read_text().strip().endswith(f"{self.root}/rfc"))
+
+    def names_run(self, calls):
+        return [c.split()[-1].rsplit("/", 1)[1] for c in calls]
+
+    def test_resume_runs_the_failed_mirror_and_those_after_it(self):
+        rc, _, err, _ = self.run_mirror("--all", FAIL_SOURCE="ftp.gnu.org")
+        self.assertEqual(rc, 1)
+        self.assertIn("to continue: mirror.sh --resume", err)
+        self.calls.unlink()
+        rc, out, _, calls = self.run_mirror("--resume")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.names_run(calls),
+                         ["gnu", "if-archive", "internet-drafts", "netlib", "rfc", "rtfm"])
+        self.assertIn("resuming: gnu if-archive", out)
+        self.calls.unlink()
+        rc, out, _, calls = self.run_mirror("--resume")
+        self.assertEqual((rc, calls), (0, []))
+        self.assertIn("nothing to resume", out)
+
+    def test_resume_that_fails_again_keeps_the_rest(self):
+        self.run_mirror("gnu", "netlib", "rfc", FAIL_SOURCE="ftp.gnu.org")
+        self.run_mirror("--resume", FAIL_SOURCE="netlib.org")
+        self.assertEqual(self.state.read_text().split(), ["netlib", "rfc"])
+
+    def test_a_named_run_only_takes_its_own_mirrors_off_the_list(self):
+        self.run_mirror("gnu", "netlib", "rfc", FAIL_SOURCE="ftp.gnu.org")
+        self.run_mirror("netlib")
+        self.assertEqual(self.state.read_text().split(), ["gnu", "rfc"])
+
+    def test_resume_after_the_batch_is_killed(self):
+        # The fake rsync kills the script that started it, as a reboot would.
+        self.write("rsync", "#!/bin/sh\nkill -9 $PPID\n")
+        self.run_mirror("netlib", "rfc")
+        self.assertEqual(self.state.read_text().split(), ["netlib", "rfc"])
+
+    def test_list_failed_disk_check_and_unknown_names(self):
+        self.run_mirror("--list")
+        self.run_mirror("nonesuch")
+        self.assertFalse(self.state.exists())
+        self.mount_device("")
+        self.run_mirror("rfc")
+        self.assertEqual(self.state.read_text().split(), ["rfc"])
+        self.mount_device(self.device)
+        self.state.write_text("rfc\nretired-mirror\n")
+        rc, _, _, calls = self.run_mirror("--resume")
+        self.assertEqual((rc, self.names_run(calls)), (0, ["rfc"]))
+
+    def test_resume_refuses_while_another_run_is_active(self):
+        self.run_mirror("gnu", FAIL_SOURCE="ftp.gnu.org")
+        self.calls.unlink()
+        with open(f"{self.state}.running", "w") as running:
+            fcntl.flock(running, fcntl.LOCK_SH)
+            rc, _, err, calls = self.run_mirror("--resume")
+            self.assertEqual((rc, calls), (1, []))
+            self.assertIn("another mirror.sh is still running", err)
+            self.assertEqual(self.run_mirror("rfc")[0], 0)   # named runs may overlap
+
+    def test_resume_takes_no_names(self):
+        rc, _, err, calls = self.run_mirror("--resume", "gnu")
+        self.assertEqual((rc, calls), (2, []))
+        self.assertIn("--resume takes no names", err)
 
 
 if __name__ == "__main__":
