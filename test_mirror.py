@@ -233,8 +233,10 @@ if [ $n -eq 1 ]; then echo '{self.device}'; else echo '{other}'; fi
         self.assertEqual((rc, calls), (2, []))
         self.assertIn("--resume takes no names", err)
 
-    def test_two_runs_of_the_same_mirror_take_turns(self):
-        # The first rsync waits for "release" and succeeds; the second fails.
+    def overlap(self, second_state, before_release=lambda: None):
+        """Start a gnu run, then another while the first one's rsync is held
+        open. The first rsync succeeds and any later one fails. Returns the
+        exit codes and the number of rsyncs."""
         release = self.tmp / "release"
         self.write("rsync", f"""#!/bin/sh
 echo "$@" >> {self.calls}
@@ -242,15 +244,15 @@ echo "$@" >> {self.calls}
 while [ ! -e {release} ]; do sleep 0.02; done
 """)
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",
-               "MIRROR_ROOT": str(self.root), "DATA_DEVICE": str(self.device),
-               "MIRROR_STATE": str(self.state)}
+               "MIRROR_ROOT": str(self.root), "DATA_DEVICE": str(self.device)}
         outs = [self.tmp / "out1", self.tmp / "out2"]
         runs = []
 
-        def start(out):
+        def start(out, state):
             with open(out, "w") as stream:
-                runs.append(subprocess.Popen([str(MIRROR), "gnu"], env=env,
-                                             stdout=stream, stderr=subprocess.STDOUT))
+                runs.append(subprocess.Popen([str(MIRROR), "gnu"], stdout=stream,
+                                             env={**env, "MIRROR_STATE": str(state)},
+                                             stderr=subprocess.STDOUT))
 
         def wait_until(condition):
             deadline = time.monotonic() + 10
@@ -259,16 +261,29 @@ while [ ! -e {release} ]; do sleep 0.02; done
                 time.sleep(0.02)
 
         try:
-            start(outs[0])
+            start(outs[0], self.state)
             wait_until(self.calls.exists)
-            start(outs[1])
+            start(outs[1], second_state)
             wait_until(lambda: "another run is updating gnu" in outs[1].read_text())
             self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+            before_release()
         finally:
             release.touch()
             codes = [run.wait(timeout=10) for run in runs]
-        self.assertEqual(codes, [0, 1])
-        self.assertEqual(len(self.calls.read_text().splitlines()), 2)
+        return codes, len(self.calls.read_text().splitlines())
+
+    def test_two_runs_of_the_same_mirror_take_turns(self):
+        self.assertEqual(self.overlap(self.state), ([0, 1], 2))
+        self.assertEqual(self.state.read_text().split(), ["gnu"])
+
+    def test_runs_with_different_state_files_take_turns_too(self):
+        other = self.tmp / "other" / "pending"
+        self.assertEqual(self.overlap(other), ([0, 1], 2))
+        self.assertEqual(self.state.read_text(), "")
+        self.assertEqual(other.read_text().split(), ["gnu"])
+
+    def test_disk_is_checked_again_after_waiting(self):
+        self.assertEqual(self.overlap(self.state, lambda: self.mount_device("")), ([0, 1], 1))
         self.assertEqual(self.state.read_text().split(), ["gnu"])
 
     @unittest.skipIf(os.geteuid() == 0, "root can read anything")
@@ -299,12 +314,16 @@ while [ ! -e {release} ]; do sleep 0.02; done
         (self.tmp / "file").write_text("")
         rc, _, _, calls = self.run_mirror("rfc", MIRROR_STATE=str(self.tmp / "file" / "pending"))
         self.assertEqual((rc, calls), (1, []))
-        for lock in ("running", "lock", "rfc.lock"):
+        for lock in ("running", "lock"):
             blocked = pathlib.Path(f"{self.state}.{lock}")
             blocked.mkdir(parents=True)     # can't be opened for writing
             rc, _, _, calls = self.run_mirror("rfc")
             self.assertEqual((rc, calls), (1, []), lock)
             blocked.rmdir()
+        (self.root / "rfc").write_text("")      # the destination can't be a folder
+        rc, _, err, calls = self.run_mirror("rfc")
+        self.assertEqual((rc, calls), (1, []))
+        self.assertIn(f"can't open {self.root}/rfc", err)
 
     def test_relative_state_path(self):
         state = os.path.relpath(self.state)

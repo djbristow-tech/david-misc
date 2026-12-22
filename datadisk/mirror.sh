@@ -17,14 +17,17 @@
 # starts, and each mirror comes off the list when its rsync succeeds. So the
 # list survives a failed rsync, Ctrl-C, a closed terminal or a reboot. Each run
 # holds a shared lock; --resume needs it exclusively to start, so it can't pick
-# up mirrors another run is still working on. Runs may overlap, but each mirror
-# has its own lock: a run that reaches a mirror another run is updating waits.
+# up mirrors another run is still working on. Runs may overlap, but each
+# mirror's folder is locked during its transfer: a run that reaches a mirror
+# another run is updating waits, whichever state file either one uses.
 #
 # Exit 0 if every mirror succeeded; 1 if an rsync failed or the disk check
 # failed (either way the batch stops there, so the error stays the last thing
 # on screen; after an rsync failure it also lists the mirrors after the failed
 # one that didn't run), if --resume found another run active, or if the pending
-# list or a lock couldn't be read or written; 2 for usage errors.
+# list or a lock couldn't be read or written; 2 for usage errors. A mirror that
+# can't be queued isn't transferred; one that succeeds but can't be taken off
+# the list stays on it, and the batch carries on and exits 1 at the end.
 #
 # The whole script runs from main(), which bash parses completely before it
 # starts, so editing this file during a long mirror can't change what's running.
@@ -70,6 +73,12 @@ data_disk_ok() {
         [[ "$(findmnt -n -M "$DATA_MOUNT" -t ext4 -o SOURCE)" -ef "$DATA_DEVICE" ]]
 }
 
+require_data_disk() {
+    data_disk_ok && return 0
+    echo "${0##*/}: $DATA_MOUNT is not the data disk (not mounted?); not mirroring $1 or anything after it" >&2
+    return 1
+}
+
 # The pending list, one known mirror per line, sorted. No file means an empty
 # list; a file that can't be read is an error, never an empty list.
 pending() {
@@ -102,7 +111,7 @@ update_pending() {
 }
 
 main() {
-    local names=() name i spec rc list resume='' status=0
+    local names=() name i spec rc list dest waited resume='' status=0
     if (( $# == 0 )) || [[ $1 == --list ]]; then
         for name in $(printf '%s\n' "${!MIRRORS[@]}" | sort); do
             printf '%-16s %s -> %s/%s\n' "$name" "${MIRRORS[$name]}" "$MIRROR_ROOT" "$name"
@@ -142,28 +151,34 @@ main() {
         { echo "${0##*/}: can't update $STATE_FILE; nothing run" >&2; return 1; }
     for i in "${!names[@]}"; do
         name=${names[i]}
-        # One run at a time per mirror. fd 7 is this mirror's lock.
-        exec 7> "$STATE_FILE.$name.lock" || return 1
-        flock -n 7; rc=$?
-        if (( rc == 1 )); then
-            echo "${0##*/}: another run is updating $name; waiting for it"
-            flock 7; rc=$?
-        fi
-        (( rc == 0 )) || { echo "${0##*/}: can't lock $STATE_FILE.$name.lock; stopping" >&2; return 1; }
-        # Another run that finished this mirror has taken it off the list.
-        update_pending add "$name" ||
-            { echo "${0##*/}: can't update $STATE_FILE; stopping before $name" >&2; return 1; }
         # Checked before every transfer, not once: a batch can run for hours,
         # and --delete into an absolute path must never land anywhere but the
         # data disk. If it's gone or changed, stop the whole batch.
-        if ! data_disk_ok; then
-            echo "${0##*/}: $DATA_MOUNT is not the data disk (not mounted?); not mirroring $name or anything after it" >&2
+        require_data_disk "$name" || return 1
+        # One run at a time per destination. The lock (fd 7) is on the folder
+        # itself, so it holds between runs with different state files too.
+        dest=$MIRROR_ROOT/$name
+        if ! { mkdir -p -- "$dest" && exec 7< "$dest"; }; then
+            echo "${0##*/}: can't open $dest; stopping" >&2
             return 1
         fi
+        waited=
+        flock -n 7; rc=$?
+        if (( rc == 1 )); then
+            echo "${0##*/}: another run is updating $name; waiting for it"
+            waited=1
+            flock 7; rc=$?
+        fi
+        (( rc == 0 )) || { echo "${0##*/}: can't lock $dest; stopping" >&2; return 1; }
+        # Another run that finished this mirror has taken it off the list.
+        update_pending add "$name" ||
+            { echo "${0##*/}: can't update $STATE_FILE; stopping before $name" >&2; return 1; }
+        # The wait can be hours, so check the disk again after one.
+        [[ -z $waited ]] || require_data_disk "$name" || return 1
         read -r -a spec <<< "${MIRRORS[$name]}"
         (( ${#names[@]} > 1 )) && echo "=== $name"
         # spec is options then the source; --delete and the destination are common.
-        rsync "${spec[@]:0:${#spec[@]}-1}" --delete "${spec[-1]}" "$MIRROR_ROOT/$name"
+        rsync "${spec[@]:0:${#spec[@]}-1}" --delete "${spec[-1]}" "$dest"
         rc=$?
         if (( rc != 0 )); then
             echo "${0##*/}: $name failed (rsync exit $rc); stopping" >&2
