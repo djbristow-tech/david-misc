@@ -63,7 +63,7 @@ exit 0
             "gnu": "-avP --delete ftp.funet.fi::ftp/pub/mirrors/ftp.gnu.org/pub/gnu/",
             "if-archive": "-avP --delete rsync://rsync.ifarchive.org/if-archive/",
             "internet-drafts": "-avzP --delete rsync.ietf.org::internet-drafts",
-            "netlib": "-avP --delete netlib.org::netlib",
+            "netlib": "-avP --chmod=Du+rwx --delete netlib.org::netlib",
             "rfc": "-avzP --delete ftp.rfc-editor.org::rfc-ed-all",
             "rtfm": "-avP --delete ftp.funet.fi::ftp/pub/mirrors/rtfm.mit.edu/pub/",
         }
