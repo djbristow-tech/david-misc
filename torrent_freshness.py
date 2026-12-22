@@ -2013,14 +2013,14 @@ def rocky_major_from_check_name(name: str) -> Optional[int]:
 
 
 def rocky_dvd_suffix(major: int) -> str:
-    # Regex fragment. Rocky 10.0-10.2 torrents were named ...-dvd1.torrent; 10.3
-    # (2026-11) renamed it to ...-dvd.torrent (payload ISO is still dvd1), so
-    # major >= 10 accepts both.
-    return "dvd1?" if major >= 10 else "dvd"
+    # Regex fragment. Rocky 9 uses ...-dvd.torrent and Rocky 8 ...-dvd1.torrent.
+    # Rocky 10.0-10.2 were ...-dvd1.torrent too; 10.3 (2026-11) renamed it to
+    # ...-dvd.torrent (payload ISO is still dvd1), so all but 9 accept both.
+    return "dvd" if major == 9 else "dvd1?"
 
 
 def rocky_check_name(major: int) -> str:
-    return f"Rocky Linux {major} x86_64 {'DVD1' if major >= 10 else 'DVD'}"
+    return f"Rocky Linux {major} x86_64 {'DVD' if major == 9 else 'DVD1'}"
 
 
 def rocky_major_versions_to_check(

@@ -3587,11 +3587,13 @@ class CollectRemovalCandidatesTests(unittest.TestCase):
 
 class RockyDynamicDiscoveryTests(unittest.TestCase):
     def test_rocky_check_name(self) -> None:
+        self.assertEqual(tf.rocky_check_name(8), "Rocky Linux 8 x86_64 DVD1")
         self.assertEqual(tf.rocky_check_name(9), "Rocky Linux 9 x86_64 DVD")
         self.assertEqual(tf.rocky_check_name(10), "Rocky Linux 10 x86_64 DVD1")
         self.assertEqual(tf.rocky_check_name(11), "Rocky Linux 11 x86_64 DVD1")
 
     def test_rocky_dvd_suffix(self) -> None:
+        self.assertEqual(tf.rocky_dvd_suffix(8), "dvd1?")
         self.assertEqual(tf.rocky_dvd_suffix(9), "dvd")
         self.assertEqual(tf.rocky_dvd_suffix(10), "dvd1?")
         self.assertEqual(tf.rocky_dvd_suffix(11), "dvd1?")
@@ -3612,6 +3614,18 @@ class RockyDynamicDiscoveryTests(unittest.TestCase):
         )
         with mock.patch.object(tf, "fetch_text_cached", return_value=page):
             self.assertEqual(spec.upstream_get(), "10.3")
+
+    def test_rocky_8_is_checked_when_its_torrent_is_local(self) -> None:
+        local = ["Rocky-8.10-x86_64-dvd1.torrent"]
+        spec = next(c for c in tf.make_checks(local) if c.name == "Rocky Linux 8 x86_64 DVD1")
+        self.assertEqual(spec.local_get(local), "8.10")
+        page = (
+            '<a href="Rocky-8.10-x86_64-boot.torrent">b</a>'
+            '<a href="Rocky-8.10-x86_64-dvd1.iso">i</a>'
+            '<a href="Rocky-8.10-x86_64-dvd1.torrent">t</a>'
+        )
+        with mock.patch.object(tf, "fetch_text_cached", return_value=page):
+            self.assertEqual(spec.upstream_get(), "8.10")
 
     def test_rocky_major_versions_includes_local_even_if_expired(self) -> None:
         from datetime import datetime, timezone
